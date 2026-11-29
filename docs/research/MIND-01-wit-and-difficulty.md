@@ -225,3 +225,35 @@ First ideas to talk through then (not designed yet):
   such as Time Stop with Improved Alacrity as a climax a fight may build to, not a certainty.
 - A plan B for a caster whose opener fails: renew layers, step back, use contingencies, rather than
   carry on as if it had worked.
+
+## Multi-factor 2e Wit & 4 tiers (2026-11-29)
+
+Replaced the flat 3-step `INT + 2*(diff-3) >= 14` formula (which pushed ~95% of humanoids and casters
+into `clever = 100%` on Insane) with a `0..100` score and **4 tiers** (`dull` `< 25`, `normal` `25..54`,
+`clever` `55..84`, `mastermind` `85..100`), agreed with Christopher on 2026-11-29:
+
+1. **7 archetype groups (`M.GROUPS`):**
+   - `mindless` (`base 8`, cap `dull`, `painless = true`): skeletons (not `SKELETON_WARRIOR`), zombies,
+     golems, slimes, animated weapons, kegs, shriekers. Never flee clouds from pain (`painChance = 0`),
+     very low coordination (`0.10`) and low target-finishing focus (`killBonus * 0.2`).
+   - `feral` (`base 16`, cap `dull`, `feral = true`): wolves, worgs, bears, dogs, ankhegs, basilisks,
+     gibberlings, etc. Stay tactically `dull` (`0%` spells/doors/dispels) unless meant `INT >= 8`, but
+     have high danger instinct (`danger >= 1.1`), stronger pack coordination (`0.65`), and blood-scent
+     focus on wounded prey (`killBonus * 1.6`).
+   - `low` (`base 32`, cap `normal`): ogres, trolls, giants, ettins, gnolls, spiders, elementals,
+     ghouls (`base 42` if meant `INT >= 15`, e.g., Olhydra).
+   - `average` (`base 40`): standard humanoids and non-caster fighters/thieves.
+   - `caster` (`base 46`): regular mage/priest scripts whose race/class is not `high` or `elder`.
+   - `high` (`base 60`): vampires, demons/devils, genies, githyanki, yuan-ti, will-o'-wisps.
+   - `elder` (`base 78`): beholders, mind flayers, dragons, liches, demiliches, rakshasas, celestials.
+2. **Non-linear AD&D 2e stat curve (`M.statPoints`):** `8..13` is flat (`0`, lazy-stat plateau);
+   `14..18` rises (`+3..+21`) and `19+` jumps sharply (`+29..+40`), combining `max + 0.35 * min` of INT
+   and WIS (`high`/`elder` clamp below-average lazy CRE stats like Firkraag's `WIS 3` at `0`).
+3. **Cautious level nuance (`M.levelPoints`):** `-2` (Lv 1–2) to `+6` (Lv 20+) for intelligent groups.
+4. **Proportional difficulty shift & protected `mastermind` ceiling:** `Insane` adds
+   `round(2 * (4 + 0.08 * max(0, raw - 30)))` (`+8` for average bandits, keeping them `normal`), and
+   `mastermind` requires `raw >= 76` or an explicit override (so mid-level `INT 18` casters stay `clever`).
+5. **Continuous profile scaling & encounter orders:** `tactics` (`0.30..0.98`), `best` (`stray 1.25..0.15`),
+   and `coordination` (`0.35..1.00`) scale smoothly with `witScore`; `mastermind` defaults to `exact`
+   dispel insight and `42s` search patience. `orders.lua` adds `wit` (hard step lock), `witBonus`
+   (`-50..+50`), and `witFrom` (`1..5`).

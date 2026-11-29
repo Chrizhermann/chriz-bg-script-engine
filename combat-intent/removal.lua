@@ -109,7 +109,7 @@ M.dispelBase,M.dispelAbove,M.dispelBelow,M.dispelMax=0.49,0.05,0.10,0.99
 -- Insight by wit and the insights orders may give (see the top); the spread of each guess in
 -- levels (a standard deviation; a belief reaches M.tails spreads either way); how much of what it
 -- has seen each takes in.
-M.INSIGHT={clever='estimate',normal='rough',dull='none'}
+M.INSIGHT={mastermind='exact',clever='estimate',normal='rough',dull='none'}
 M.INSIGHTS={exact=true,estimate=true,rough=true,none=true}
 M.spread={estimate=2,rough=4}
 M.tails=3

@@ -308,7 +308,7 @@ groups=groups+1
 -- enemies no dispel has been tried at.
 local orders=require('combat-intent.orders')
 assert(removal.insight({mind=mind.new()})=='estimate' and removal.insight({})=='estimate')
-assert(removal.insight({mind=mind.new({wit='normal'})})=='rough' and removal.insight({mind=mind.new({wit='dull'})})=='none')
+assert(removal.insight({mind=mind.new({wit='mastermind'})})=='exact' and removal.insight({mind=mind.new({wit='normal'})})=='rough' and removal.insight({mind=mind.new({wit='dull'})})=='none')
 assert(removal.insight({mind=mind.new({wit='dull'}),orders={insight='exact'}})=='exact')
 assert(removal.insight({mind=mind.new({wit='normal'}),orders={insight='bogus'}})=='rough')
 assert(orders.check({insight='exact'}) and orders.check({insight='none',guard=true}) and select(2,orders.check({insight='all'}))=='insight')

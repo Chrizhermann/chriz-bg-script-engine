@@ -19,7 +19,8 @@ local function rng(value) return {nextInt=function(_,a,b) assert(a==1 and b==100
 
 -- 1. Patience: the wit's seconds, scaled for labs, halved when wounded and again when cowardly.
 assert(search.patience(input())==30)
-assert(search.patience(input({mind={wit='normal'}}))==18 and search.patience(input({mind={wit='dull'}}))==8)
+assert(search.patience(input({mind={wit='mastermind'}}))==42 and search.patience(input({mind={wit='normal'}}))==18 and
+    search.patience(input({mind={wit='dull'}}))==8)
 assert(search.patience(input({mind={wit='clever',searchPatience=2}}))==60)
 assert(search.patience(input({frame={self=self({hp=19})}}))==15)
 assert(search.patience(input({frame={self=self({hp=19,moraleBreak=7})}}))==7.5)

@@ -3115,10 +3115,13 @@ M.default={
     -- Hiding (F2f, combat-intent/stealth.lua): a thief that sees no enemy hides in shadows with the
     -- game's own skill and roll, by its wit; labs can switch it off.
     hide=true,
-    -- Wit around danger zones (M.wit): 'clever', 'normal' or 'dull'; and how seriously the creature
-    -- takes harm from them (1 for a WIS of 10).
+    -- Wit around danger zones (M.wit): 'mastermind', 'clever', 'normal' or 'dull'; score 0..100,
+    -- how seriously the creature takes harm from zones (1 for a WIS of 10), and painless=true for
+    -- mindless undead/constructs that never flee clouds from pain.
     wit='clever',
+    witScore=68,
     danger=1,
+    painless=false,
 }
 
 local function share(v) return type(v)=='number' and v==v and v>=0 and v<=1 end
@@ -3144,9 +3147,11 @@ local CHECKS={coordination=share,best=share,band=share,economy=amount,minValue=a
     alwaysAttack=function(v) return type(v)=='boolean' end,
     hide=function(v) return type(v)=='boolean' end,
     memory=function(v) return type(v)=='boolean' end,
+    painless=function(v) return type(v)=='boolean' end,
     knowledge=function(v) return v=='scs' end,
     clouds=function(v) return v=='learned' or v=='best' or v=='once' end,
-    wit=function(v) return v=='clever' or v=='normal' or v=='dull' end,
+    wit=function(v) return v=='mastermind' or v=='clever' or v=='normal' or v=='dull' end,
+    witScore=function(v) return type(v)=='number' and v==v and v>=0 and v<=100 end,
     danger=positive}
 
 local function copy(t)
@@ -3181,139 +3186,236 @@ function M.forFamily(base,family)
     return m
 end
 
--- Wit (docs/research/MIND-01-wit-and-difficulty.md; Christopher, 2026-10-23 to 2026-10-25):
--- how clever a creature fights around danger zones, from an override for it, its kind, the INT
--- and WIS its file means and the game's difficulty, in this order. A dull creature sees no zone
--- until it hurts and works nothing out ahead; a normal one sees the zone it stands in and leaves
--- once staying costs more than it gains; a clever one also times the explosions and learns how
--- enemies behave in its own clouds (combat-intent/zones.lua, choice.lua). WIS sets how seriously
--- it takes harm from zones.
-M.STEPS={dull=true,normal=true,clever=true}
-M.RANK={dull=1,normal=2,clever=3}
--- The INT an override's step stands for: animal intelligence, average, exceptional.
-M.STEP_INT={dull=1,normal=10,clever=15}
--- Steps by INT: dull up to DULL_INT, clever from CLEVER_INT, normal between.
-M.DULL_INT=5
-M.CLEVER_INT=14
+local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
+local function clamp(v,a,b) if v<a then return a elseif v>b then return b end return v end
+
+-- Wit (docs/research/MIND-01-wit-and-difficulty.md; Christopher, 2026-10-23 to 2026-11-29):
+-- 4 tiers ('dull', 'normal', 'clever', 'mastermind') and a 0..100 score from 5 factors:
+-- archetype base, non-linear AD&D 2e INT/WIS curve (8..13 lazy-stat plateau), cautious level
+-- nuance (-2..+6), proportional difficulty shift, and encounter/lab overrides. Mindless constructs
+-- and undead ('mindless', painless=true) are kept apart from instinct-driven animals ('feral').
+M.STEPS={dull=true,normal=true,clever=true,mastermind=true}
+M.RANK={dull=1,normal=2,clever=3,mastermind=4}
+-- Representative score and INT for step-only overrides.
+M.STEP_SCORE={dull=12,normal=38,clever=62,mastermind=92}
+M.STEP_INT={dull=1,normal=10,clever=15,mastermind=18}
+M.BANDS={dull={0,24},normal={25,54},clever={55,84},mastermind={85,100}}
+-- Non-linear AD&D 2e stat points: 8..13 is flat (0) so lazy 9/10/12 CRE fills don't skew Wit;
+-- 15..18 rises clearly and 19+ jumps sharply.
+M.STAT_CURVE={[14]=3,[15]=6,[16]=10,[17]=15,[18]=21,[19]=29,[20]=34,[21]=38}
+function M.statPoints(v)
+    if not number(v) then return 0 end
+    if v<=3 then return -34 end
+    if v==4 then return -28 end
+    if v==5 then return -24 end
+    if v<=7 then return -5 end
+    if v<=13 then return 0 end
+    return M.STAT_CURVE[v] or 40
+end
+-- Steps by 0..100 score: dull < 25, normal < 55, clever < 85, mastermind >= 85.
+M.DULL_SCORE=25
+M.CLEVER_SCORE=55
+M.MASTERMIND_SCORE=85
+-- Minimum unshifted raw score needed before difficulty can lift a creature into mastermind.
+M.MASTERMIND_RAW_FLOOR=76
 -- INT and WIS pairs creature files carry as templates (MIND-01's census): they say nothing.
 M.TEMPLATES={[9]={[9]=true},[16]={[9]=true}}
--- Difficulty (1 to 5, Normal 3): this many points of INT and WIS for each step above Normal, as
--- many fewer below.
-M.DIFFICULTY_STEP=2
+-- Difficulty (1 to 5, Normal/Core 3): points added/subtracted on Easy..Insane.
 M.NORMAL_DIFFICULTY=3
+M.DIFFICULTY_STEP=2
 -- Danger weight: 1 at a WIS of 10, this much more or less for each point, within its bounds.
 M.DANGER_PER_WIS=0.05
 M.DANGER_MIN=0.5
 M.DANGER_MAX=1.5
--- The kinds: race groups (Christopher, 2026-10-24: a few categories first, split finer later;
--- 2026-10-25: "Wir können gerne Rassengruppen erstmal machen"), after the intelligence classes of
--- the old AD&D monster books, coarsened to four. Each stands for an INT where the creature's file
--- means nothing; the dull and low groups also for the highest step the difficulty lifts a creature
--- to, so that animals stay dull and ogres and trolls never turn clever on Insane ("Sowas darf nicht
--- klug sein"). A step the creature's own INT or an override gives stays.
 M.GROUPS={
-    -- Animals and the mindless: dull on every setting.
-    dull={int=1,top='dull'},
-    -- Brutes: normal, dull below Normal, never clever by the difficulty.
-    low={int=7,top='normal'},
-    -- The peoples and everyone not listed: normal, clever on Insane.
-    average={int=10},
-    -- Clever, normal below Normal.
-    high={int=15},
+    -- Mindless undead, constructs and slimes: dull on every setting, feel no pain.
+    mindless={base=8,int=1,top='dull',painless=true},
+    -- Animals and beasts: dull by default unless meant INT says otherwise, strong pack/survival instinct.
+    feral={base=16,int=3,top='dull',feral=true},
+    -- Brutes: normal on Core+, dull below, never clever by difficulty alone.
+    low={base=32,int=7,top='normal'},
+    -- The peoples and everyone not listed.
+    average={base=40,int=10},
+    -- Regular casters (mage/priest scripts whose race/class is not high or elder).
+    caster={base=46,int=15},
+    -- High-tier outsiders, vampires, yuan-ti, githyanki, will-o'-wisps.
+    high={base=60,int=15},
+    -- Apex minds: beholders, mind flayers, dragons, liches, celestials, rakshasas.
+    elder={base=78,int=17},
 }
--- Casters (mage and priest scripts) think as the high group, whatever their race.
+-- Casters (mage and priest scripts) start at least in the caster group, while high/elder races keep theirs.
 M.CASTERS={mage=true,priest=true}
-M.CASTER_GROUP='high'
--- Groups by IDS name, as the installed game's CLASS.IDS, RACE.IDS and GENERAL.IDS name a creature's
--- values, so that a race a mod adds counts by its name; the class before the race, the race before
--- the general. Dull after SCS's test for unintelligent creatures (sfo/filetype/lib_cre.tpa,
--- CRE_check_if_moron; credit DavidW), but only the really dull ("nur für wirklich sehr dumme
--- Kreaturen"): animals and animated weapons, the mindless dead and constructs, slimes and a few
--- beasts. Skeleton warriors are no mindless skeletons.
-M.BY_CLASS={SKELETON='dull',GOLEM_IRON='dull',GOLEM_FLESH='dull',GOLEM_STONE='dull',GOLEM_CLAY='dull',
-    GOLEM_ICE='dull',SKELETON_WARRIOR='average'}
+M.CASTER_GROUP='caster'
+M.BY_CLASS={SKELETON='mindless',GOLEM_IRON='mindless',GOLEM_FLESH='mindless',GOLEM_STONE='mindless',
+    GOLEM_CLAY='mindless',GOLEM_ICE='mindless',SKELETON_WARRIOR='average'}
 M.BY_RACE={
-    ANKHEG='dull',BASILISK='dull',BEAR='dull',BEETLE='dull',BIRD='dull',CARRIONCRAWLER='dull',CAT='dull',
-    CHIMERA='dull',DOG='dull',GIBBERLING='dull',GOLEM='dull',KEG='dull',MAMMAL='dull',MIMIC='dull',RABBIT='dull',
-    REPTILE='dull',SHRIEKER='dull',SKELETON='dull',SLIME='dull',WOLF='dull',ZOMBIE='dull',
+    GOLEM='mindless',KEG='mindless',SHRIEKER='mindless',SKELETON='mindless',SLIME='mindless',ZOMBIE='mindless',
+    ANKHEG='feral',BASILISK='feral',BEAR='feral',BEETLE='feral',BIRD='feral',CARRIONCRAWLER='feral',
+    CAT='feral',CHIMERA='feral',DOG='feral',GIBBERLING='feral',MAMMAL='feral',MIMIC='feral',RABBIT='feral',
+    REPTILE='feral',WOLF='feral',WORG='feral',
     BUGBEAR='low',ELEMENTAL='low',ETTERCAP='low',ETTIN='low',GHOUL='low',GIANT='low',GNOLL='low',HARPY='low',
     HOOK_HORROR='low',LIZARDMAN='low',MINOTAUR='low',OGRE='low',OTYUGH='low',SHAMBLING_MOUND='low',
     SPIDER='low',TROLL='low',UMBERHULK='low',WYVERN='low',YETI='low',
-    ANTISOLAR='high',BEHOLDER='high',DARKPLANATAR='high',DEMILICH='high',DEMONIC='high',DRAGON='high',
-    GENIE='high',GITHYANKI='high',HALF_DRAGON='high',LICH='high',MIND_FLAYER='high',PLANATAR='high',
-    RAKSHASA='high',SALAMANDER='high',SOLAR='high',SUCCUBUS='high',VAMPIRE='high',VAMPYRE='high',
-    ['WILL-O-WISP']='high',YUANTI='high',
+    DEMONIC='high',GENIE='high',GITHYANKI='high',HALF_DRAGON='high',SALAMANDER='high',SUCCUBUS='high',
+    VAMPIRE='high',VAMPYRE='high',['WILL-O-WISP']='high',YUANTI='high',
+    ANTISOLAR='elder',BEHOLDER='elder',DARKPLANATAR='elder',DEMILICH='elder',DRAGON='elder',LICH='elder',
+    MIND_FLAYER='elder',PLANATAR='elder',RAKSHASA='elder',SOLAR='elder',
 }
-M.BY_GENERAL={ANIMAL='dull',WEAPON='dull'}
-
-local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
-local function clamp(v,a,b) if v<a then return a elseif v>b then return b end return v end
+M.BY_GENERAL={WEAPON='mindless',ANIMAL='feral'}
 
 -- The group of c's kind: c.family ('mage', 'priest', 'fighter' or 'monster') and the IDS names
 -- c.class, c.race and c.general.
 function M.group(c)
-    if M.CASTERS[c.family] then return M.CASTER_GROUP end
-    return M.BY_CLASS[c.class] or M.BY_RACE[c.race] or M.BY_GENERAL[c.general] or 'average'
+    c=type(c)=='table' and c or {}
+    local raw=M.BY_CLASS[c.class] or M.BY_RACE[c.race] or M.BY_GENERAL[c.general]
+    if M.CASTERS[c.family] then
+        if raw=='high' or raw=='elder' then return raw end
+        return M.CASTER_GROUP
+    end
+    return raw or 'average'
 end
 -- Whether a file's INT and WIS mean something: an INT above 0 that is not part of a template pair.
 function M.meant(int,wis)
     if not number(int) or int<=0 then return false end
     return not (M.TEMPLATES[int] and M.TEMPLATES[int][wis])
 end
--- The step an INT makes.
-function M.step(int)
-    if int<=M.DULL_INT then return 'dull' end
-    if int>=M.CLEVER_INT then return 'clever' end
-    return 'normal'
+-- Cautious level nuance (-2..+6) for intelligent groups; brutes, animals and mindless ignore level.
+function M.levelPoints(lv,group)
+    if group=='mindless' or group=='feral' or group=='low' then return 0 end
+    if not number(lv) or lv<=0 then return 0 end
+    if lv<=2 then return -2 end
+    if lv<=4 then return 0 end
+    if lv<=6 then return 1 end
+    if lv<=8 then return 2 end
+    if lv<=11 then return 3 end
+    if lv<=15 then return 4 end
+    if lv<=19 then return 5 end
+    return 6
 end
--- A creature's wit from plain values: c.int and c.wis (its stats), c.general, c.race and c.class
--- (IDS names), c.family ('mage', 'priest', 'fighter' or 'monster'), c.difficulty (1 to 5) and
--- c.resref. overrides (optional) holds, by resref, a step and a WIS that stand for the creature's
--- own; the difficulty shifts them as well. Returns {step, danger, int, wis, from, group}: from
--- tells whether an override, the file's values or the kind set the INT, group the kind's group.
+-- The step a 0..100 score makes.
+function M.step(score)
+    if score<M.DULL_SCORE then return 'dull' end
+    if score<M.CLEVER_SCORE then return 'normal' end
+    if score<M.MASTERMIND_SCORE then return 'clever' end
+    return 'mastermind'
+end
+-- A creature's wit from plain values: c.int, c.wis, c.level, c.general, c.race, c.class, c.family,
+-- c.difficulty (1 to 5), c.resref, and optional inline order fields (c.witOverride, c.witBonus, c.witFrom).
+-- overrides (optional) holds lab/resref overrides ({step, wit, witBonus, witFrom, wis}).
 function M.wit(c,overrides)
     c=type(c)=='table' and c or {}
     local o=type(overrides)=='table' and type(c.resref)=='string' and overrides[c.resref:upper()] or nil
     if type(o)~='table' then o=nil end
+    local effDiff=number(c.difficulty) and clamp(c.difficulty,1,5) or M.NORMAL_DIFFICULTY
     local meant=M.meant(c.int,c.wis)
     local group=M.group(c)
-    local top=M.GROUPS[group].top
-    local int,wis,from
-    if o and M.STEPS[o.step] then int,from=M.STEP_INT[o.step],'override'
-    elseif meant then int,from=c.int,'stats'
-    else int,from=M.GROUPS[group].int,'kind' end
-    if o and number(o.wis) then wis=o.wis elseif meant and number(c.wis) then wis=c.wis else wis=10 end
+    local info=M.GROUPS[group]
+    local top=info.top
+    local witFrom=(o and number(o.witFrom) and o.witFrom) or (number(c.witFrom) and c.witFrom) or 1
+    local ordActive=effDiff>=witFrom
+    local hardStep=(o and M.STEPS[o.wit] and ordActive and o.wit) or (ordActive and M.STEPS[c.witOverride] and c.witOverride) or nil
+    local softStep=o and M.STEPS[o.step] and o.step or nil
+    local bonus=0
+    if ordActive then
+        local b=(o and number(o.witBonus) and o.witBonus) or (number(c.witBonus) and c.witBonus) or 0
+        bonus=clamp(b,-50,50)
+    end
+    local base=info.base
+    if group=='feral' and meant and c.int>=8 then base=30
+    elseif group=='low' and meant and c.int>=15 then base=42 end
+    local statPts=0
+    if meant and not softStep then
+        if c.int<=5 and group~='high' and group~='elder' then
+            statPts=M.statPoints(c.int)
+        else
+            local ci=M.statPoints(c.int)
+            local cw=number(c.wis) and c.wis>0 and M.statPoints(c.wis) or 0
+            if group=='high' or group=='elder' then ci,cw=math.max(0,ci),math.max(0,cw) end
+            local hi,lo=math.max(ci,cw),math.min(ci,cw)
+            statPts=math.floor(hi+0.35*lo+0.5)
+        end
+    end
+    local xpPts=softStep and 0 or M.levelPoints(c.level,group)
+    local from
+    local raw
+    if hardStep then
+        raw=clamp(M.STEP_SCORE[hardStep]+bonus,0,100)
+        from='override'
+    elseif softStep then
+        raw=clamp(M.STEP_SCORE[softStep]+bonus,0,100)
+        from='override'
+    else
+        raw=clamp(base+statPts+xpPts+bonus,0,100)
+        from=bonus~=0 and 'override' or (meant and 'stats' or 'kind')
+    end
     local shift=0
-    if number(c.difficulty) then shift=M.DIFFICULTY_STEP*(clamp(c.difficulty,1,5)-M.NORMAL_DIFFICULTY) end
-    -- The difficulty lifts the step no higher than the group's top, unless the creature's own INT
-    -- stands above it already.
-    local own,step=M.step(int),M.step(int+shift)
-    if top and M.RANK[step]>M.RANK[top] then step=M.RANK[own]>M.RANK[top] and own or top end
-    int,wis=int+shift,wis+shift
-    return {step=step,danger=clamp(1+(wis-10)*M.DANGER_PER_WIS,M.DANGER_MIN,M.DANGER_MAX),int=int,wis=wis,
-        from=from,group=group}
+    if number(c.difficulty) then
+        local d=effDiff-M.NORMAL_DIFFICULTY
+        if d>0 then shift=math.floor(d*(4+0.08*math.max(0,raw-30))+0.5)
+        elseif d<0 then shift=d*7 end
+    end
+    local score=clamp(raw+shift,0,100)
+    local step
+    if hardStep then
+        step=hardStep
+        local band=M.BANDS[hardStep]
+        score=clamp(score,band[1],band[2])
+    else
+        local own=M.step(raw)
+        step=M.step(score)
+        if top and not softStep and M.RANK[step]>M.RANK[top] then
+            step=M.RANK[own]>M.RANK[top] and own or top
+        end
+        if step=='mastermind' and not softStep and raw<M.MASTERMIND_RAW_FLOOR then
+            step='clever'
+        end
+    end
+    local intBase=softStep and M.STEP_INT[softStep] or (meant and c.int or info.int)
+    local wisBase=(o and number(o.wis) and o.wis) or (meant and number(c.wis) and c.wis>0 and ((group=='high' or group=='elder') and math.max(10,c.wis) or c.wis)) or 10
+    local statShift=number(c.difficulty) and M.DIFFICULTY_STEP*(effDiff-M.NORMAL_DIFFICULTY) or 0
+    local effInt,effWis=intBase+statShift,wisBase+statShift
+    local painless=(group=='mindless') and not hardStep and not softStep
+    local feral=(group=='feral') and step=='dull' and not hardStep and not softStep
+    local danger
+    if painless then danger=0.5
+    elseif feral then danger=clamp(1.35+(effWis-10)*M.DANGER_PER_WIS,1.1,1.5)
+    else danger=clamp(1+(effWis-10)*M.DANGER_PER_WIS,M.DANGER_MIN,M.DANGER_MAX) end
+    return {step=step,score=score,raw=raw,danger=danger,painless=painless,feral=feral,
+        int=effInt,wis=effWis,from=from,group=group}
 end
--- How often each step sees the chance for a tactic that needs some wit (Christopher, 2026-10-25:
--- not every creature does the clever thing, "um ein bisschen Varianz ins Spiel zu bringen"): a
--- clever creature always, a normal one in half its decisions, a dull one never.
-M.TACTICS={clever=1,normal=0.5,dull=0}
--- How often each step strays from the best option to a near-best one, as a share of how often the
--- profile does (Christopher, 2026-10-29: our creatures play imperfectly on purpose, and clever
--- groups end up more dangerous than SCS's): a clever creature half as often, a normal one as often,
--- a dull one half as often again. The default profile's 0.6 makes 0.8, 0.6 and 0.4; a profile that
--- always takes the best keeps doing so.
-M.STRAY={clever=0.5,normal=1,dull=1.5}
--- The profile base with wit w: its step and danger weight, how often it sees a tactic's chance
--- (base's tactics times its step's), how often it takes the best option (M.STRAY), and its own
--- clouds weighed as its step works them out: a clever creature as base says, a normal one by the
--- cheaper of staying and walking out at most, a dull one by one explosion.
+-- Fallbacks when M.withWit is called with a step-only synthetic table (no score field).
+M.TACTICS={mastermind=0.95,clever=0.75,normal=0.45,dull=0}
+M.STRAY={mastermind=0.2,clever=0.5,normal=1,dull=1.5}
+M.COORDINATION={mastermind=1,clever=0.8,normal=0.5,dull=0.2}
+-- The profile base with wit w: continuous curves from w.score when present, else step fallbacks.
 function M.withWit(base,w)
     local m=copy(base)
-    m.wit,m.danger=w.step,w.danger
-    m.tactics=(type(base.tactics)=='number' and base.tactics or 1)*(M.TACTICS[w.step] or 1)
-    local best=share(base.best) and base.best or M.default.best
-    m.best=clamp(1-(1-best)*(M.STRAY[w.step] or 1),0,1)
-    if w.step=='dull' then m.clouds='once' elseif w.step=='normal' and m.clouds=='learned' then m.clouds='best' end
+    local step=M.STEPS[w.step] and w.step or nil
+    m.wit=step or w.step
+    m.danger=w.danger
+    m.painless=w.painless==true
+    local tacticsBase=type(base.tactics)=='number' and base.tactics or 1
+    local bestBase=share(base.best) and base.best or M.default.best
+    local coordBase=share(base.coordination) and base.coordination or 1
+    local killBase=number(base.killBonus) and base.killBonus or M.default.killBonus
+    if number(w.score) then
+        local sc=clamp(w.score,0,100)
+        m.witScore=sc
+        local tact=step=='dull' and 0 or clamp(0.30+(sc-25)*(0.68/75),0.30,0.98)
+        m.tactics=tacticsBase*tact
+        local stray=step=='dull' and (w.feral and 1.35 or 1.5) or clamp(1.25-(sc-25)*(1.10/75),0.15,1.25)
+        m.best=clamp(1-(1-bestBase)*stray,0,1)
+        local coord=w.painless and 0.10 or (w.feral and 0.65) or (step=='dull' and 0.20) or clamp(0.35+(sc-25)*(0.65/75),0.35,1.0)
+        m.coordination=clamp(coordBase*coord,0,1)
+        if w.painless then m.killBonus=killBase*0.2
+        elseif w.feral then m.killBonus=killBase*1.6 end
+    else
+        m.witScore=M.STEP_SCORE[step] or 68
+        m.tactics=tacticsBase*(M.TACTICS[step] or 1)
+        m.best=clamp(1-(1-bestBase)*(M.STRAY[step] or 1),0,1)
+        m.coordination=clamp(coordBase*(M.COORDINATION[step] or 1),0,1)
+    end
+    if step=='dull' then m.clouds='once' elseif step=='normal' and m.clouds=='learned' then m.clouds='best' end
     return m
 end
 return M
@@ -6144,8 +6246,12 @@ function M.check(o)
         elseif k=='opener' then
             if type(v)~='table' or #v==0 then return false,k end
             for i,s in pairs(v) do if type(i)~='number' or not step(s) then return false,k end end
-        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' then
+        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' then
             if not level(v) then return false,k end
+        elseif k=='wit' then
+            if v~='dull' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
+        elseif k=='witBonus' then
+            if not number(v) or v<-50 or v>50 then return false,k end
         elseif k=='companion' then
             if type(v)~='table' or not resref(v.weak) or not resref(v.strong) or not level(v.strongFrom) then return false,k end
             for f in pairs(v) do if f~='weak' and f~='strong' and f~='strongFrom' then return false,k end end
@@ -6493,7 +6599,7 @@ M.dispelBase,M.dispelAbove,M.dispelBelow,M.dispelMax=0.49,0.05,0.10,0.99
 -- Insight by wit and the insights orders may give (see the top); the spread of each guess in
 -- levels (a standard deviation; a belief reaches M.tails spreads either way); how much of what it
 -- has seen each takes in.
-M.INSIGHT={clever='estimate',normal='rough',dull='none'}
+M.INSIGHT={mastermind='exact',clever='estimate',normal='rough',dull='none'}
 M.INSIGHTS={exact=true,estimate=true,rough=true,none=true}
 M.spread={estimate=2,rough=4}
 M.tails=3
@@ -7300,15 +7406,18 @@ local function list(t) return type(t)=='table' and t or {} end
 -- The creature's wit and danger weight (combat-intent/mind.lua): clever and 1 without a profile.
 local function wit(input)
     local m=type(input)=='table' and input.mind
-    return type(m)=='table' and (m.wit=='normal' or m.wit=='dull') and m.wit or 'clever'
+    return type(m)=='table' and (m.wit=='mastermind' or m.wit=='normal' or m.wit=='dull') and m.wit or 'clever'
 end
+local function sharp(w) return w=='clever' or w=='mastermind' end
 local function danger(input)
     local m=type(input)=='table' and input.mind
     return type(m)=='table' and number(m.danger) and m.danger>0 and m.danger or 1
 end
 M.wit=wit
--- A dull creature's chance to leave after an explosion hurt it (see the top).
-function M.painChance(f,weight)
+-- A dull creature's chance to leave after an explosion hurt it (mindless constructs/undead never
+-- flee from pain).
+function M.painChance(f,weight,painless)
+    if painless==true then return 0 end
     return clamp(M.painScale*(1-targeting.health(f))*(number(weight) and weight or 1),0,1)
 end
 -- Whether f is berserk or raging and still has more than rageHealth of its hit points.
@@ -7537,7 +7646,7 @@ function M.delta(input,q)
     local speed=speedOf(f)
     local t=M.ROUND+targeting.distance(f,q)/speed
     local most=cap(input,f,hurts)
-    local even=w~='clever'
+    local even=not sharp(w)
     local stay=math.min(loss(input,hurts,f,f,f,speed,t,even),most)
     local go=math.min(loss(input,hurts,f,f,q,speed,t,even),most)
     return (stay-go)*danger(input)
@@ -7556,7 +7665,7 @@ function M.leap(input,q,cast)
     cast=number(cast) and cast>0 and cast or 0
     local t=M.ROUND+cast
     local most=cap(input,f,hurts)
-    local even=w~='clever'
+    local even=not sharp(w)
     local function inside(z,p)
         local px,py=flat(p)
         local cx,cy=flat(z)
@@ -7606,7 +7715,7 @@ function M.through(input,cast)
             local p,first=breaks(z,f)
             p=clamp(p,0,1)
             if p>0 then
-                local n=sits(z,f,from,cast,first,w~='clever')
+                local n=sits(z,f,from,cast,first,not sharp(w))
                 local k=math.floor(n)
                 chance=chance*(1-p)^k*(1-p*(n-k))
             end
@@ -7627,7 +7736,7 @@ function M.explain(input,cast)
     for _,z in ipairs(input.zones) do
         if M.valid(z) and M.inside(z,f) then
             local p,first=breaks(z,f)
-            out[#out+1]={id=z.id,next=z.next,left=z.left,from=from,count=sits(z,f,from,cast,first,wit(input)~='clever'),
+            out[#out+1]={id=z.id,next=z.next,left=z.left,from=from,count=sits(z,f,from,cast,first,not sharp(wit(input))),
                 breaks=clamp(p,0,1),stopped=first>0 and first<math.huge and first or nil}
         end
     end
@@ -7664,8 +7773,8 @@ function M.escape(input)
     if M.raging(f) then return nil,'raging' end
     local w=wit(input)
     local forced=w=='dull'
-    if forced and not input.pained then return nil,'dull' end
-    local even,weight=w~='clever',danger(input)
+    if forced and (type(input.mind)=='table' and input.mind.painless==true or not input.pained) then return nil,'dull' end
+    local even,weight=not sharp(w),danger(input)
     local speed=speedOf(f)
     local most=cap(input,f,hurts)
     local px,py=flat(f)
@@ -10846,7 +10955,7 @@ local doors=require('combat-intent.doors')
 local M={}
 M.ticksPerSecond=15
 -- Patience by wit: seconds a creature goes on searching after its newest clue (SCS: 8 to 15).
-M.PATIENCE={clever=30,normal=18,dull=8}
+M.PATIENCE={mastermind=42,clever=30,normal=18,dull=8}
 -- Each halves the patience: hit points below woundedShare of the most, or a morale break at or
 -- above cowardBreak (STATS.IDS MORALEBREAK; in the SR lab's 9,399 creature files mostly 5 or 7,
 -- and 0 for the fearless).
@@ -10908,7 +11017,7 @@ M.bossLead=2
 -- foe's spot (fighters and monsters, a step from striking) or guardFar (casters), on the side the
 -- creature comes from, turned around the spot by guardTurn, one way and then the other, up to
 -- guardTurns places, away from the spots other members make for.
-M.AWAIT={clever='guard',normal='post',dull='stand'}
+M.AWAIT={mastermind='guard',clever='guard',normal='post',dull='stand'}
 M.guardNear=96
 M.guardFar=240
 M.guardTurn=math.pi/4
@@ -16497,6 +16606,10 @@ M.stopCount=30
 -- well (SPCL152, SPCL321, SPIN117: opcode 328).
 M.intStat=38
 M.wisStat=39
+M.levelStat=34
+M.level2Stat=68
+M.level3Stat=69
+M.MULTICLASS={[7]=true,[8]=true,[9]=true,[10]=true,[13]=true,[14]=true,[15]=true,[16]=true,[17]=true,[18]=true}
 M.rageStates={34,39,76,77,78,104}
 -- Casts remembered per caster in its own Time Stop.
 M.stopCastLimit=32
@@ -16897,12 +17010,19 @@ function M.new(g,options)
     local function witted(sprite,family)
         if not witOn then return mind.forFamily(defaultMind,family) end
         local t=sprite.m_typeAI
+        local res=text(sprite.m_resref:get())
+        local ord=orderBook[res:upper()]
+        local lv=g.EEex_Sprite_GetStat(sprite,M.levelStat) or 0
+        if M.MULTICLASS[t.m_Class] then
+            lv=math.max(lv,g.EEex_Sprite_GetStat(sprite,M.level2Stat) or 0,g.EEex_Sprite_GetStat(sprite,M.level3Stat) or 0)
+        end
         local c={int=g.EEex_Sprite_GetStat(sprite,M.intStat),wis=g.EEex_Sprite_GetStat(sprite,M.wisStat),
-            general=reader.idsName('GENERAL',t.m_General),race=reader.idsName('RACE',t.m_Race),
-            class=reader.idsName('CLASS',t.m_Class),family=family,resref=text(sprite.m_resref:get()),
-            difficulty=difficulty()}
-        local key=table.concat({tostring(c.int),tostring(c.wis),tostring(t.m_General),tostring(t.m_Race),
-            tostring(t.m_Class),tostring(family),c.resref,tostring(c.difficulty),mindVersion},':')
+            level=lv,general=reader.idsName('GENERAL',t.m_General),race=reader.idsName('RACE',t.m_Race),
+            class=reader.idsName('CLASS',t.m_Class),family=family,resref=res,difficulty=difficulty(),
+            witOverride=ord and ord.wit or nil,witBonus=ord and ord.witBonus or nil,witFrom=ord and ord.witFrom or nil}
+        local key=table.concat({tostring(c.int),tostring(c.wis),tostring(lv),tostring(t.m_General),tostring(t.m_Race),
+            tostring(t.m_Class),tostring(family),c.resref,tostring(c.difficulty),
+            tostring(c.witOverride),tostring(c.witBonus),tostring(c.witFrom),mindVersion},':')
         local had=minds[sprite.m_id]
         if had and had.key==key then return had.mind end
         local w=mind.wit(c,witOverrides)
@@ -16912,8 +17032,9 @@ function M.new(g,options)
             mindCount=mindCount+1
         end
         minds[sprite.m_id]={key=key,mind=made}
-        record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,danger=w.danger,
-            int=w.int,wis=w.wis,from=w.from,group=w.group,race=c.race,difficulty=c.difficulty,best=made.best})
+        record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,score=w.score,
+            danger=w.danger,painless=w.painless or nil,feral=w.feral or nil,int=w.int,wis=w.wis,from=w.from,
+            group=w.group,race=c.race,difficulty=c.difficulty,best=made.best,tactics=made.tactics})
         return made
     end
     mindFor=options.mindFor or function(sprite,family)
@@ -17835,6 +17956,7 @@ function M.new(g,options)
     local function pain(sprite,frame,list,m,tick)
         if type(m)~='table' or m.wit~='dull' then return false end
         local id=sprite.m_id
+        if m.painless then pained[id]=nil;return false end
         local hp=frame.self.hp
         local last=hurts[id]
         if last==nil then
@@ -19749,6 +19871,7 @@ function M.new(g,options)
         local book,bad=M.orderBook(t)
         if not book then return false,bad end
         orderBook,orderError=book,nil
+        minds,mindCount={},0
         opener.resetLoadouts()
         return true
     end

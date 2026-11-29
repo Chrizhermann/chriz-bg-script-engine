@@ -55,7 +55,7 @@ local doors=require('combat-intent.doors')
 local M={}
 M.ticksPerSecond=15
 -- Patience by wit: seconds a creature goes on searching after its newest clue (SCS: 8 to 15).
-M.PATIENCE={clever=30,normal=18,dull=8}
+M.PATIENCE={mastermind=42,clever=30,normal=18,dull=8}
 -- Each halves the patience: hit points below woundedShare of the most, or a morale break at or
 -- above cowardBreak (STATS.IDS MORALEBREAK; in the SR lab's 9,399 creature files mostly 5 or 7,
 -- and 0 for the fearless).
@@ -117,7 +117,7 @@ M.bossLead=2
 -- foe's spot (fighters and monsters, a step from striking) or guardFar (casters), on the side the
 -- creature comes from, turned around the spot by guardTurn, one way and then the other, up to
 -- guardTurns places, away from the spots other members make for.
-M.AWAIT={clever='guard',normal='post',dull='stand'}
+M.AWAIT={mastermind='guard',clever='guard',normal='post',dull='stand'}
 M.guardNear=96
 M.guardFar=240
 M.guardTurn=math.pi/4

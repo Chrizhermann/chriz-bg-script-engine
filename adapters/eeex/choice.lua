@@ -334,6 +334,10 @@ M.stopCount=30
 -- well (SPCL152, SPCL321, SPIN117: opcode 328).
 M.intStat=38
 M.wisStat=39
+M.levelStat=34
+M.level2Stat=68
+M.level3Stat=69
+M.MULTICLASS={[7]=true,[8]=true,[9]=true,[10]=true,[13]=true,[14]=true,[15]=true,[16]=true,[17]=true,[18]=true}
 M.rageStates={34,39,76,77,78,104}
 -- Casts remembered per caster in its own Time Stop.
 M.stopCastLimit=32
@@ -734,12 +738,19 @@ function M.new(g,options)
     local function witted(sprite,family)
         if not witOn then return mind.forFamily(defaultMind,family) end
         local t=sprite.m_typeAI
+        local res=text(sprite.m_resref:get())
+        local ord=orderBook[res:upper()]
+        local lv=g.EEex_Sprite_GetStat(sprite,M.levelStat) or 0
+        if M.MULTICLASS[t.m_Class] then
+            lv=math.max(lv,g.EEex_Sprite_GetStat(sprite,M.level2Stat) or 0,g.EEex_Sprite_GetStat(sprite,M.level3Stat) or 0)
+        end
         local c={int=g.EEex_Sprite_GetStat(sprite,M.intStat),wis=g.EEex_Sprite_GetStat(sprite,M.wisStat),
-            general=reader.idsName('GENERAL',t.m_General),race=reader.idsName('RACE',t.m_Race),
-            class=reader.idsName('CLASS',t.m_Class),family=family,resref=text(sprite.m_resref:get()),
-            difficulty=difficulty()}
-        local key=table.concat({tostring(c.int),tostring(c.wis),tostring(t.m_General),tostring(t.m_Race),
-            tostring(t.m_Class),tostring(family),c.resref,tostring(c.difficulty),mindVersion},':')
+            level=lv,general=reader.idsName('GENERAL',t.m_General),race=reader.idsName('RACE',t.m_Race),
+            class=reader.idsName('CLASS',t.m_Class),family=family,resref=res,difficulty=difficulty(),
+            witOverride=ord and ord.wit or nil,witBonus=ord and ord.witBonus or nil,witFrom=ord and ord.witFrom or nil}
+        local key=table.concat({tostring(c.int),tostring(c.wis),tostring(lv),tostring(t.m_General),tostring(t.m_Race),
+            tostring(t.m_Class),tostring(family),c.resref,tostring(c.difficulty),
+            tostring(c.witOverride),tostring(c.witBonus),tostring(c.witFrom),mindVersion},':')
         local had=minds[sprite.m_id]
         if had and had.key==key then return had.mind end
         local w=mind.wit(c,witOverrides)
@@ -749,8 +760,9 @@ function M.new(g,options)
             mindCount=mindCount+1
         end
         minds[sprite.m_id]={key=key,mind=made}
-        record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,danger=w.danger,
-            int=w.int,wis=w.wis,from=w.from,group=w.group,race=c.race,difficulty=c.difficulty,best=made.best})
+        record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,score=w.score,
+            danger=w.danger,painless=w.painless or nil,feral=w.feral or nil,int=w.int,wis=w.wis,from=w.from,
+            group=w.group,race=c.race,difficulty=c.difficulty,best=made.best,tactics=made.tactics})
         return made
     end
     mindFor=options.mindFor or function(sprite,family)
@@ -1672,6 +1684,7 @@ function M.new(g,options)
     local function pain(sprite,frame,list,m,tick)
         if type(m)~='table' or m.wit~='dull' then return false end
         local id=sprite.m_id
+        if m.painless then pained[id]=nil;return false end
         local hp=frame.self.hp
         local last=hurts[id]
         if last==nil then
@@ -3586,6 +3599,7 @@ function M.new(g,options)
         local book,bad=M.orderBook(t)
         if not book then return false,bad end
         orderBook,orderError=book,nil
+        minds,mindCount={},0
         opener.resetLoadouts()
         return true
     end
