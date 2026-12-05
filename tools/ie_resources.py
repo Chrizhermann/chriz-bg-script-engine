@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 TYPES = {'BMP': 0x001, 'SPL': 0x3EE, 'ITM': 0x3ED, 'BCS': 0x3EF, 'IDS': 0x3F0, 'CRE': 0x3F1,
-         '2DA': 0x3F4, 'EFF': 0x3F8, 'PRO': 0x3FD}
+         'ARE': 0x3F2, 'DLG': 0x3F3, '2DA': 0x3F4, 'STO': 0x3F6, 'WMP': 0x3F7, 'EFF': 0x3F8,
+         'PRO': 0x3FD}
 TYPE_NAMES = {code: ext for ext, code in TYPES.items()}
 
 
