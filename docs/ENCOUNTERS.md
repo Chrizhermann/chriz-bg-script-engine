@@ -69,6 +69,14 @@ SoD and BG2 follow in `cbmbank_policy.lua` (`chapterCaps`, Chapter 8 to 22: 200,
 lab game's `XPLEVEL.2DA`. The first five encounters come in chapters 1 and 2, so up to a Fighter 5 and a Mage 4,
 while the encounter lab's strongest party has levels 2 to 4.
 
+**What the party really has** per chapter, from SoD to ToB too, is in
+[PROGRESSION-01](research/PROGRESSION-01-party-and-world-reality.md): reference parties (AC front and back line,
+THAC0, attacks, hit points, saves, spell slots, typical and best gear) and when the world first hands out each key
+scroll (Breach, Secret Word, Ruby Ray, Lower Resistance, True Sight, Stoneskin ...), potion, wand and weapon
+enchantment tier. Ask it for a fight's area: `python -I tools/progression_ledger.py query --area BG3500`. In
+short: no Breach, Spell Thrust, Remove Magic or True Sight scroll exists in BG1, a mage has no third-level slot
+before chapter 3, and +2 weapons are rare before chapter 5.
+
 **Balance baseline and wands (Christopher, 2026-11-12):** every fight is balanced around **no double damage** and
 **average/rolled hit points** (full only at level 1), aiming to match or exceed the tension of classic SCS played with
 double damage and maximum HP — through tactical synergy, positioning and timing, never stat bloat or blanket buff
@@ -91,6 +99,10 @@ replacements. See [2026-11-19-world-spice-and-encounter-pacing.md](plans/2026-11
 - `python -I tools/fight_census.py <lab game folder> --out <folder>`: every placed actor and spawn point, every
   creature file, and quoted `CreateCreature` calls in compiled scripts and dialogs; it marks the SCS scripts that
   already meet the engine hook rule and writes CSVs plus a whole-game encounter summary. Read-only.
+- `python -I tools/progression_ledger.py query --area AREA` (or `--chapter 3`, `SoD:9` ...; `party`, `spell NAME`,
+  `tables`): the party and resource frame at the stage a party usually reaches that area, from
+  `docs/research/data/progression-ledger.json.gz`; `build <lab game folder>` rebuilds it (read-only, about 80 s).
+  See [PROGRESSION-01](research/PROGRESSION-01-party-and-world-reality.md).
 - `python -I tools/srmap.py <lab game folder> AREA x0 y0 x1 y1 [x,y=L ...]`: the area's search map around some
   spots as text (`#` blocks walking and sight, `x` walking), with letters on the spots; for a lab fight in which a
   walk stuck or a creature lost sight of its foes (encounter batch E8 v4: a one-cell wall at the Friendly Arm

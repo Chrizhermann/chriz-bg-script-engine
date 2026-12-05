@@ -79,7 +79,7 @@ No public release has shipped yet. Current verified work on `main` runs in dispo
   [Playground & Parallel Work](docs/plans/2026-11-08-playground-and-parallel-work.md) ·
   [2026-08 Architecture](docs/plans/2026-08-27-script-engine-architecture-design.md)
 - Research & Fight Sheets: [`docs/research/`](docs/research/) (`BOSS-01`, `BOSS-02`, `FIGHTS-01`,
-  `HOOK-01`–`03`, `SPELLS-01`, `SUPPORT-01`)
+  `HOOK-01`–`03`, `PROGRESSION-01`, `SPELLS-01`, `SUPPORT-01`)
 
 ### Verification
 
