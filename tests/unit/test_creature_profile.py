@@ -83,35 +83,46 @@ def test_snapshot_reads_spells_buttons_items_and_levels(backend):
 
 @pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
 def test_snapshot_silenced_caster_cannot_use_its_spells(backend):
-    """Silence (active state 0x1000) leaves the spell buttons enabled; the snapshot takes it from the state:
-    wizard and priest spells are not usable unless their file says they may be cast when silenced, as
-    Vocalize's does; innate abilities stay usable."""
+    """Silence (active state 0x1000) leaves the spell buttons enabled; the snapshot takes it from the state.
+    Silence stops spells and innate abilities alike (IESDP opcode 38) except a file flagged castable when
+    silenced (Vocalize's flag), abilities that all target the caster with type 7, and SPWI219/SPIN649,
+    which the engine allows by name."""
     lua = importlib.import_module(f'lupa.{backend}').LuaRuntime(encoding='latin-1')
     lua.execute("package.path = ... .. '/?.lua;' .. package.path", ROOT.as_posix())
     vocal = bytearray(BOLT)
     vocal[0x18:0x1C] = (0x400 | 0x02000000).to_bytes(4, 'little')
-    lua.execute(FAKE, lua.table_from({**FILES, 'SPL:BOLT': BOLT, 'SPL:VOCAL': bytes(vocal)}), True)
+    self7 = build_spl([spl_ability(min_level=1, target=7, projectile=1, count=0, index=0)],
+                      [fx(opcode=12, dice=1, sides=4, save=0, special=0)])
+    files = {**FILES, 'SPL:BOLT': BOLT, 'SPL:VOCAL': bytes(vocal), 'SPL:SELF7': self7, 'SPL:SPWI219': BOLT}
+    lua.execute(FAKE, lua.table_from(files), True)
     lua.execute(SPRITE)
     snapshot = to_py(lua, lua.execute('''
         local mage = sprite.m_memorizedSpellsMage
+        local extra = {[1] = 'VOCAL', [6] = 'SELF7', [7] = 'SPWI219'}
         sprite.m_memorizedSpellsMage = {getReference = function(_, level)
-            if level == 1 then return {{m_spellId = {get = function() return 'VOCAL' end}, m_flags = 1}} end
+            if extra[level] then return {{m_spellId = {get = function() return extra[level] end}, m_flags = 1}} end
             return mage:getReference(level)
         end}
         local buttons = sprite.GetQuickButtons
         sprite.GetQuickButtons = function(self, kind, exists)
             local list = buttons(self, kind, exists)
-            if kind == 2 then list[#list + 1] = {m_count = 1, m_bDisabled = 0, m_abilityId = {m_res = {get = function() return 'VOCAL' end}}} end
+            if kind == 2 then
+                for _, res in ipairs({'VOCAL', 'SELF7', 'SPWI219'}) do
+                    list[#list + 1] = {m_count = 1, m_bDisabled = 0, m_abilityId = {m_res = {get = function() return res end}}}
+                end
+            end
             if kind == 4 then list[1].m_bDisabled = 0 end
             return list
         end
         G.EEex_Sprite_GetState = function() return 0x1000 + 0x4000 end
         return creature.read(G, sprite, reader)'''))
     usable = {row['resref']: row['usable'] for row in snapshot['spells']}
-    assert usable == {'VOCAL': True, 'BOLT': False, 'GONE': False, 'SPWI304': True}, usable
+    assert usable == {'VOCAL': True, 'SELF7': True, 'SPWI219': True, 'BOLT': False, 'GONE': False,
+                      'SPWI304': False}, usable
     lua.execute('G.EEex_Sprite_GetState = function() return 0x4000 end')
     usable = {row['resref']: row['usable'] for row in to_py(lua, lua.execute('return creature.read(G, sprite, reader)'))['spells']}
-    assert usable == {'VOCAL': True, 'BOLT': True, 'GONE': False, 'SPWI304': True}, usable
+    assert usable == {'VOCAL': True, 'SELF7': True, 'SPWI219': True, 'BOLT': True, 'GONE': False,
+                      'SPWI304': True}, usable
 
 
 @pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
