@@ -433,8 +433,8 @@ assert(g:inspect().counts.dutiesDropped==0)
 
 -- 22. The engine's own hook: a script registered as 'auto' asks with the family 'auto' and decides as
 -- the family config.resolve gives the creature; one it gives none is declined. Above an SCS-hooked
--- script it stands back without an answer, so the SCS script decides in the same pass. Its own
--- remainder is walked first, then auto and unhooked scripts below it, up to an SCS-hooked one.
+-- script it decides as that script's family. Its own remainder is walked first, then auto and
+-- unhooked scripts below it, up to an SCS-hooked one.
 local kinds={[7]='monster',[8]='fighter',[9]='mage'}
 local own={[7]={'wtasight','plain'},[8]={'plain','tanari','late'},[9]={},[10]={},[11]={'gnolldr','plain'}}
 walks,found={},{}
@@ -464,15 +464,25 @@ assert(g:claim({id=10,script='gnolldr'},'auto')==false and g:claim({id=12,script
 assert(g:inspect().declines['no-family']==2 and #decided==2)
 -- 'auto' from a script that is not registered so, and a concrete family from an auto script.
 assert(g:claim({id=7,script='tanari'},'auto')==false and g:inspect().declines['unknown-family']==1)
--- Above an SCS-hooked script: no answer, and the SCS script decides in the same pass; what is
--- walked for it ends at nothing (its lower list starts below it).
-assert(g:claim({id=8,script='gnolldr'},'auto')==false and g:inspect().declines['scs-script']==1)
+-- Above an SCS-hooked script (UMBHUL01's See-AttackReevaluate above SCS's DW2MC2MO): the script's own
+-- fight blocks would end every pass before SCS's are reached, so the own hook decides as the SCS
+-- script's family, walking its own remainder and the unhooked scripts down to the SCS one; the SCS
+-- script, should the pass reach it, declines as the lower one.
+assert(g:claim({id=8,script='gnolldr'},'auto')==true and decided[3]=='8:gnolldr:monster')
+assert(walks[3]=='8:gnolldr>gnolldr,plain' and g:inspect().counts.aboveScs==1 and g:inspect().declines['scs-script']==nil)
+assert(g:claim({id=8,script='tanari'},'monster')==false and g:inspect().declines['lower-script']==2)
+-- A creature the resolver gives no family stays declined, SCS script below or not.
+kinds[8]=nil
+pass()
+assert(g:claim({id=8,script='gnolldr'},'auto')==false and g:inspect().declines['no-family']==3 and #decided==3)
+kinds[8]='fighter'
+-- An SCS-hooked script that asks first decides as itself; what is walked for it starts below it.
 own[8]={'late'}
-assert(g:claim({id=8,script='tanari'},'monster')==true and decided[3]=='8:tanari:monster' and walks[3]=='8:tanari>late')
+assert(g:claim({id=8,script='tanari'},'monster')==true and decided[4]=='8:tanari:monster' and walks[4]=='8:tanari>late')
 own[8]={'plain','tanari','late'}
 -- An SCS-hooked script above walks auto scripts below it like unhooked ones.
 pass()
-assert(g:claim({id=11,script='tanari'},'monster')==true and walks[4]=='11:tanari>gnolldr,plain')
+assert(g:claim({id=11,script='tanari'},'monster')==true and walks[5]=='11:tanari>gnolldr,plain')
 -- driver: the first SCS-hooked script decides wherever it sits; without one the first auto script, as
 -- the creature's family; none for a creature without a family.
 assert(g:driver({id=7,script='plain'})=='monster' and g:driver({id=7,script='wtasight'})=='monster')
@@ -528,10 +538,15 @@ assert(g:claim(xvart,'auto')==false and g:inspect().counts.stories==2 and g:act(
 there[5]='yes'
 assert(g:claim({id=6,script='xvarth'},'auto')==true and g:inspect().counts.storyErrors==1)
 assert(g:claim({id=5,script='xvarth'},'auto')==true and g:inspect().counts.stories==2)
--- An SCS-hooked script, also above an auto one, is never asked; nor is an auto script above an SCS one.
+-- An SCS-hooked script, also above an auto one, is never asked. An auto script above an SCS one runs
+-- first in each pass, as the game had it, so its story holds there too.
 local count23=#asked
-assert(g:claim({id=9,script='tanari'},'monster')==true and g:claim({id=8,script='xvarth'},'auto')==false)
-assert(#asked==count23 and g:inspect().declines['scs-script']==1)
+assert(g:claim({id=9,script='tanari'},'monster')==true and #asked==count23)
+assert(g:claim({id=8,script='xvarth'},'auto')==true and asked[#asked]=='8:xvarth>xvarth' and decided23[#decided23]==8)
+there[8]=true
+pass()
+assert(g:claim({id=8,script='xvarth'},'auto')==false and g:inspect().declines.story>=4)
+there[8]=nil
 -- A load forgets the stories.
 g:invalidate()
 there[7]=nil

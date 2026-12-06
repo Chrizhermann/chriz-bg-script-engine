@@ -14,9 +14,10 @@
 -- duties are owed until the hook's response runs, which hands them to config.perform before the
 -- engine's own actions.
 -- The engine's own hook (2026-11-10): a fight script that is not SCS's carries one hook block at its
--- top, registered with the family 'auto'. It decides only for a creature none of whose scripts is
--- SCS-hooked (those keep their SCS identity and their guarded blocks), with the family
--- config.resolve gives the creature (by its side and class; nil for one the engine does not drive).
+-- top, registered with the family 'auto'. It decides for a creature config.resolve gives a family (by
+-- its side and class; nil for one the engine does not drive): as that family, or, with an SCS-hooked
+-- script below it, as that script's family (the SCS script would never be reached past the fight
+-- blocks of the script above; 2026-12-06). An SCS-hooked script above it decides first.
 -- The rest of such a script is walked like a lower script: its fight blocks are the engine's, its
 -- other blocks are duties.
 -- Story targets (Christopher, 2026-11-10: a creature the engine takes over keeps what it was known
@@ -83,7 +84,7 @@ function M.new(config)
     -- owingLimit, creatures that died on their story, every record goes).
     local stories,storied={},0
     local counts={reached=0,repeats=0,claimed=0,acted=0,held=0,renewed=0,skipped=0,stale=0,errors=0,observeErrors=0,
-        heldErrors=0,owed=0,dutiesHanded=0,dutiesDropped=0,dutyErrors=0,stories=0,storyErrors=0}
+        heldErrors=0,owed=0,dutiesHanded=0,dutiesDropped=0,dutyErrors=0,stories=0,storyErrors=0,aboveScs=0}
     local declines={}
     local log=trace.new(config.traceCapacity or 64)
     local api={}
@@ -259,14 +260,20 @@ function M.new(config)
             if seen.script~=script then return decline('lower-script') end
         end
         bump(counts,'reached')
-        -- The engine's own hook above an SCS-hooked script stands back without an answer: the SCS
-        -- script decides in this pass, with its guarded blocks.
+        -- The engine's own hook above an SCS-hooked script decides as that script's family (what
+        -- api:driver names). Its own script runs first in every pass, and its fight blocks end the pass
+        -- before SCS's are reached (UMBHUL01's See-AttackReevaluate above SCS's DW2MC2MO): standing back
+        -- would leave the creature to that plain script. The SCS script declines as the lower one.
         local rest
         if auto and below then
             local found,list=pcall(below,id,script)
             if found and type(list)=='table' then
                 for _,name in ipairs(list) do
-                    if scs(name) then return decline('scs-script') end
+                    if scs(name) then
+                        family=hooked[name:lower()]
+                        bump(counts,'aboveScs')
+                        break
+                    end
                 end
                 rest=list
             end

@@ -31,9 +31,12 @@ or what the monster is known for (see "What the monsters were known for" below).
    yet. `EXTEND_TOP` adds the block to the compiled script; nothing is decompiled. The registry
    (`M_BGSEHK.lua`) lists the script with the family `auto`. `tools/hook_rule.py` (`fight_ids`, `wants_own`,
    `patch_auto`) mirrors it, and the installer test carries a creature, an area actor and a stored creature.
-2. **Who decides** (`kernel/hook.lua`): an SCS-hooked script anywhere in the creature's slots decides, as before;
-   the own hook above it stands back without an answer, so SCS's guarded blocks keep running. Only a creature
-   without any SCS-hooked script is driven from the own hook.
+2. **Who decides** (`kernel/hook.lua`): the first hooked script in the creature's slots. An SCS-hooked script
+   decides with its family, as before. The own hook decides with the family the creature resolves to, or, with an
+   SCS-hooked script below it, with that script's family: the own hook's script runs first in every pass, and its
+   fight blocks end the pass before SCS's are reached (2026-12-06: until then the own hook stood back there, and
+   the plain script fought, as `UMBHUL01`'s `See` → `AttackReevaluate` above SCS's `DW2MC2MO`; 275 of the 3,063
+   hostile placed creatures in `eet-nosr-2`). The SCS script below declines as the lower one.
 3. **Which creature** (`adapters/eeex/hook.lua`): one on the enemy side (EA 200 and up). Its family comes from
    its class: wizard classes and bards a mage, priest classes a priest, fighters, thieves, rangers, paladins and
    monks a fighter, every other class a monster. A party member the enemy charmed (EA 254) is left to the game:
