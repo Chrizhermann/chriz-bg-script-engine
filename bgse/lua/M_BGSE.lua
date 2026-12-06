@@ -173,7 +173,9 @@ factories["kernel.hook"]=function(require)
 -- top, registered with the family 'auto'. It decides for a creature config.resolve gives a family (by
 -- its side and class; nil for one the engine does not drive): as that family, or, with an SCS-hooked
 -- script below it, as that script's family (the SCS script would never be reached past the fight
--- blocks of the script above; 2026-12-06). An SCS-hooked script above it decides first.
+-- blocks of the script above; 2026-12-06). An SCS-hooked script above it decides first. A story it
+-- yields to (below) is no answer for the pass there: its script's own blocks run, and the SCS script
+-- below decides as itself.
 -- The rest of such a script is walked like a lower script: its fight blocks are the engine's, its
 -- other blocks are duties.
 -- Story targets (Christopher, 2026-11-10: a creature the engine takes over keeps what it was known
@@ -362,7 +364,7 @@ function M.new(config)
         blocked[id]=nil
         -- A story target keeps the creature with its script: no check-in, no decision, and what the
         -- engine queued for it gives way to the script's block by the game's own rules.
-        if auto and story(id,under,tick,script) then pending[id]=nil;return decline('story') end
+        if auto and story(id,under,tick,script) then pending[id]=nil;return decline('story'),'story' end
         -- An observer (the fight director's check-in) sees every creature the gate would ask
         -- the decider about; its errors never change the answer.
         if observe and not pcall(function()
@@ -420,13 +422,14 @@ function M.new(config)
         -- api:driver names). Its own script runs first in every pass, and its fight blocks end the pass
         -- before SCS's are reached (UMBHUL01's See-AttackReevaluate above SCS's DW2MC2MO): standing back
         -- would leave the creature to that plain script. The SCS script declines as the lower one.
-        local rest
+        local rest,above
         if auto and below then
             local found,list=pcall(below,id,script)
             if found and type(list)=='table' then
                 for _,name in ipairs(list) do
                     if scs(name) then
                         family=hooked[name:lower()]
+                        above=true
                         bump(counts,'aboveScs')
                         break
                     end
@@ -435,6 +438,14 @@ function M.new(config)
             end
         end
         local result,kind=evaluate(id,actor,family,tick,script,rest,auto)
+        if kind=='story' then
+            -- A story the own hook yields to is no answer for the pass when an SCS script lies below: the
+            -- script's own blocks run first, its story among them, and the SCS script, should the pass
+            -- reach it, decides as itself (Greywolf's GREYWOLF attacks Prism by name above SCS's
+            -- dw1melge: the engine fights him, his script keeps going for Prism; lab 2026-12-06).
+            if not above then answers[id]={tick=tick,script=script,family=family,result=result} end
+            return result
+        end
         answers[id]={tick=tick,script=script,family=family,result=result,kind=kind}
         return result,kind
     end

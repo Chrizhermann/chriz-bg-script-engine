@@ -539,13 +539,18 @@ there[5]='yes'
 assert(g:claim({id=6,script='xvarth'},'auto')==true and g:inspect().counts.storyErrors==1)
 assert(g:claim({id=5,script='xvarth'},'auto')==true and g:inspect().counts.stories==2)
 -- An SCS-hooked script, also above an auto one, is never asked. An auto script above an SCS one runs
--- first in each pass, as the game had it, so its story holds there too.
+-- first in each pass, as the game had it, so its story holds there too: its own blocks run, its story
+-- among them, and the SCS script, when the pass reaches it, decides as itself, not as the lower one
+-- (Greywolf: GREYWOLF attacks Prism by name above SCS's dw1melge; lab 2026-12-06).
 local count23=#asked
 assert(g:claim({id=9,script='tanari'},'monster')==true and #asked==count23)
 assert(g:claim({id=8,script='xvarth'},'auto')==true and asked[#asked]=='8:xvarth>xvarth' and decided23[#decided23]==8)
 there[8]=true
 pass()
+local made23=#decided23
 assert(g:claim({id=8,script='xvarth'},'auto')==false and g:inspect().declines.story>=4)
+assert(g:claim({id=8,script='tanari'},'monster')==true and #decided23==made23+1 and decided23[#decided23]==8)
+assert(g:inspect().declines['lower-script']==nil and #asked==count23+2)
 there[8]=nil
 -- A load forgets the stories.
 g:invalidate()

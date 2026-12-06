@@ -36,7 +36,10 @@ or what the monster is known for (see "What the monsters were known for" below).
    SCS-hooked script below it, with that script's family: the own hook's script runs first in every pass, and its
    fight blocks end the pass before SCS's are reached (2026-12-06: until then the own hook stood back there, and
    the plain script fought, as `UMBHUL01`'s `See` → `AttackReevaluate` above SCS's `DW2MC2MO`; 275 of the 3,063
-   hostile placed creatures in `eet-nosr-2`). The SCS script below declines as the lower one.
+   hostile placed creatures in `eet-nosr-2`). The SCS script below declines as the lower one. A story the own hook
+   yields to (Story targets below) is no answer for that pass: the script's own blocks run, its story among them,
+   and the SCS script decides as itself (lab 2026-12-06: `GREYWOLF` attacks Prism by name above SCS's `dw1melge`;
+   caching the story decline had left Greywolf to SCS for the whole fight).
 3. **Which creature** (`adapters/eeex/hook.lua`): one on the enemy side (EA 200 and up). Its family comes from
    its class: wizard classes and bards a mage, priest classes a priest, fighters, thieves, rangers, paladins and
    monks a fighter, every other class a monster. A party member the enemy charmed (EA 254) is left to the game:
