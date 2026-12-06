@@ -103,7 +103,9 @@ end
 -- Real CGameSpawning in EEex v1.3.1 stores CAreaFileRandomMonsterSpawningPoint inline at
 -- +0x60: +0xDA wMethod (bit 1=wait-countdown, bit 2=one-shot, bit 4=waiting), +0xE6 wEnabled,
 -- +0xF4 m_countdown. Plain table mocks in unit tests use .bReady / .m_countdown directly.
-local function readSpawn(g, sp)
+-- A one-shot point that waits is spent, unless the engine holds it: a hold sets bits 1 and 4 too.
+-- oneShot: the point spawns once and never again (bit 2), so it has no respawns to pace.
+local function readSpawn(g, sp, held)
     if type(sp) == 'userdata' then
         local toPtr = rawget(g, 'EEex_UDToPtr')
         local r16 = rawget(g, 'EEex_ReadU16')
@@ -118,7 +120,7 @@ local function readSpawn(g, sp)
         if not okE or type(wEnabled) ~= 'number' or not okM or type(wMethod) ~= 'number' then
             return {active = false}
         end
-        if wEnabled == 0 or (hasBit(wMethod, 2) and hasBit(wMethod, 4)) then
+        if wEnabled == 0 or (not held and hasBit(wMethod, 2) and hasBit(wMethod, 4)) then
             return {active = false}
         end
         local waiting = hasBit(wMethod, 4)
@@ -134,6 +136,7 @@ local function readSpawn(g, sp)
             native = true,
             ptr = ptr,
             wMethod = wMethod,
+            oneShot = hasBit(wMethod, 2),
             waiting = waiting,
             ready = waiting and 0 or 1,
             countdown = rawCd,
@@ -167,7 +170,8 @@ local function writeSpawn(g, info, sp, hold, nextCountdown, ready, origMethod)
             pcall(w32, info.ptr + 0xF4, cd)
             return true
         end
-        if type(origMethod) == 'number' or info.waiting then
+        -- Only the engine's own hold is undone: a point the game itself set waiting keeps its countdown.
+        if type(origMethod) == 'number' then
             local method = hasBit(baseMethod, 4) and (baseMethod - 4) or baseMethod
             pcall(w16, info.ptr + 0xDA, method)
         end
@@ -343,6 +347,7 @@ function M.new(g, options)
         armed = 0,
         restJumps = 0,
         restRelocated = 0,
+        recovered = 0,
     }
 
     local function engineOn()
@@ -435,7 +440,8 @@ function M.new(g, options)
                                 local xy = ix .. '_' .. iy
                                 ordinals[xy] = (ordinals[xy] or 0) + 1
                                 local tag = string.format('BGSE_SP_%d_%d_%d', ix, iy, ordinals[xy])
-                                out[#out + 1] = {id = id, x = ix, y = iy, tag = tag, sp = sp}
+                                local methodTag = string.format('BGSE_SM_%d_%d_%d', ix, iy, ordinals[xy])
+                                out[#out + 1] = {id = id, x = ix, y = iy, tag = tag, methodTag = methodTag, sp = sp}
                             end
                         end
                     end
@@ -487,6 +493,30 @@ function M.new(g, options)
                 local ok = pcall(queueFn, cmd, target.sprite)
                 if ok then counts.restRelocated = counts.restRelocated + 1 end
             end
+        end
+    end
+
+    -- A hold's original wMethod, kept in the area's variables (value + 1, 0 = not held) as well as here: the
+    -- area keeps it in the save, so a hold the engine made before the party left the area or the game was
+    -- reloaded is still undone to the point's own bits, and a held one-shot point is not mistaken for spent.
+    local function heldMethod(area, item)
+        local held = heldPoints[item.tag]
+        if held ~= nil then return held end
+        local stored = getAreaVar(g, area, item.methodTag)
+        if stored > 0 then
+            heldPoints[item.tag] = stored - 1
+            prevWaiting[item.tag] = true
+            counts.recovered = counts.recovered + 1
+            return stored - 1
+        end
+        return nil
+    end
+
+    local function setHeld(area, item, method)
+        heldPoints[item.tag] = method
+        local want = type(method) == 'number' and method + 1 or 0
+        if getAreaVar(g, area, item.methodTag) ~= want then
+            setAreaVar(g, area, item.methodTag, want)
         end
     end
 
@@ -591,15 +621,15 @@ function M.new(g, options)
 
         if not (respawnsEnabled and activeEngine) then
             for _, item in ipairs(spawns) do
-                local origMethod = heldPoints[item.tag]
+                local origMethod = heldMethod(area, item)
                 if origMethod ~= nil then
-                    local info = readSpawn(g, item.sp)
+                    local info = readSpawn(g, item.sp, true)
                     local nextCd = nil
                     if info.active and info.countdown > respawn.DISABLE_MAX_COUNTDOWN then
                         nextCd = respawn.DISABLE_MAX_COUNTDOWN
                     end
                     writeSpawn(g, info, item.sp, false, nextCd, 1, origMethod)
-                    heldPoints[item.tag] = nil
+                    setHeld(area, item, nil)
                     prevWaiting[item.tag] = false
                     counts.released = counts.released + 1
                 end
@@ -621,11 +651,20 @@ function M.new(g, options)
 
         for _, item in ipairs(spawns) do
             local sp = item.sp
-            local info = readSpawn(g, sp)
-            if info.active then
+            local origMethod = heldMethod(area, item)
+            local wasHeld = (origMethod ~= nil)
+            local info = readSpawn(g, sp, wasHeld)
+            if info.active and info.oneShot then
+                -- A one-time point is the game's own single wave (Irenicus's dungeon has nine): it is left as the
+                -- game times it, and a hold from an earlier version is undone.
+                if wasHeld then
+                    writeSpawn(g, info, sp, false, 0, 1, origMethod)
+                    setHeld(area, item, nil)
+                    counts.released = counts.released + 1
+                end
+                prevWaiting[item.tag] = info.waiting
+            elseif info.active then
                 local saved = getAreaVar(g, area, item.tag)
-                local origMethod = heldPoints[item.tag]
-                local wasHeld = (origMethod ~= nil)
                 local nearSpawn = sameArea and hadNewHostileNear(item, newlyAppeared)
                 local nativeEdge = (info.native and not wasHeld and prevWaiting[item.tag] == false and info.waiting == true)
                 local fired = respawn.hasFired(prevCountdowns[item.tag], info.countdown, nearSpawn or nativeEdge)
@@ -656,12 +695,12 @@ function M.new(g, options)
                         if res.reason == 'armed' then counts.armed = counts.armed + 1 end
                         counts.held = counts.held + 1
                     end
-                    heldPoints[item.tag] = nextBase
+                    setHeld(area, item, nextBase)
                     prevWaiting[item.tag] = true
                 else
                     writeSpawn(g, info, sp, false, res.nextCountdown, res.ready, origMethod)
                     if wasHeld then counts.released = counts.released + 1 end
-                    heldPoints[item.tag] = nil
+                    setHeld(area, item, nil)
                     prevWaiting[item.tag] = (res.reason == 'released') and false or info.waiting
                 end
 
@@ -732,6 +771,7 @@ function M.new(g, options)
                 armed = counts.armed,
                 restJumps = counts.restJumps,
                 restRelocated = counts.restRelocated,
+                recovered = counts.recovered,
             },
         }
     end

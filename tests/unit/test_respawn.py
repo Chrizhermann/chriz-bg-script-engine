@@ -403,3 +403,138 @@ def test_eeex_respawn_native_cgamespawning_memory_layout(backend):
         assert(#queued == 0 and api:inspect().counts.restRelocated == 0)
         """,
     )
+
+
+@pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
+def test_eeex_respawn_hold_survives_reload_and_area_change_and_leaves_one_time_points(backend):
+    """A hold's original wMethod lives in the area's variables, so a reload or a trip to another area does not
+    leave the hold's bits in the save; a one-time point (bit 2) is never held, and a hold an earlier version put
+    on one is undone; a point the game itself set waiting keeps its own countdown."""
+    bmp = list(_bmp_header_bytes(80, 80))  # diag = 1600 -> minDist = 1040
+    _run_lua(
+        backend,
+        f"""
+        local respawnMod = require('adapters.eeex.respawn')
+        local bmpBytes = {{{','.join(str(b) for b in bmp)}}}
+
+        local vars = {{}}
+        local function areaOf(resref)
+            return {{
+                m_resref = {{get = function() return resref end}},
+                m_header = {{m_areaType = 0}},
+                m_lVertSort = {{}},
+                m_lVertSortBack = {{}},
+            }}
+        end
+        local area, elsewhere = areaOf('AR0701'), areaOf('AR0702')
+        local visible = area
+        local pc = {{
+            m_id = 1, m_active = 1, m_pArea = area,
+            m_pos = {{x = 1200, y = 400}},
+            m_baseStats = {{m_hitPoints = 40, m_generalState = 0}},
+            m_typeAI = {{m_EnemyAlly = 2}},
+        }}
+        -- sp1: a point that spawns whenever it can (wMethod 0); sp2: far off, the game set it waiting itself after
+        -- a wave of its own (1 + 4, countdown 600); sp3: a one-time point (2) beside sp1; sp4: a one-time point an
+        -- earlier version held (7, its own 2 kept in the area as 3).
+        local mem = {{
+            [0x20000 + 0xDA] = 0, [0x20000 + 0xE6] = 1, [0x20000 + 0xF4] = 16843009,
+            [0x30000 + 0xDA] = 5, [0x30000 + 0xE6] = 1, [0x30000 + 0xF4] = 600,
+            [0x40000 + 0xDA] = 2, [0x40000 + 0xE6] = 1, [0x40000 + 0xF4] = 16843009,
+            [0x50000 + 0xDA] = 7, [0x50000 + 0xE6] = 1, [0x50000 + 0xF4] = 150,
+        }}
+        vars[area] = {{BGSE_SM_2000_800_1 = 3}}
+        local function makeSpawnUd(base, x, y)
+            local ud = newproxy(true)
+            getmetatable(ud).__index = {{m_id = base, m_objectType = 0x20, m_pos = {{x = x, y = y}}, _ptr = base}}
+            return ud
+        end
+        local objs = {{[101] = makeSpawnUd(0x20000, 400, 400), [102] = makeSpawnUd(0x30000, 2600, 400),
+            [103] = makeSpawnUd(0x40000, 420, 420), [104] = makeSpawnUd(0x50000, 2000, 800), [1] = pc}}
+        area.m_lVertSort = {{101, 102, 103, 104, 1}}
+        local g = {{
+            CGameObjectType = {{SPAWNING = 0x20}},
+            EngineGlobals = {{g_pBaldurChitin = {{m_pObjectGame = {{m_worldTime = {{m_gameTime = 1000}}}}}}}},
+            EEex_Area_GetVisible = function() return visible end,
+            EEex_Sprite_GetInPortrait = function(i) if i == 0 then return pc end return nil end,
+            EEex_GameObject_Get = function(id) return objs[id] end,
+            EEex_GameObject_IsSprite = function(o) return o and o.m_objectType ~= 0x20 end,
+            EEex_Area_GetVariableInt = function(a, k) return (vars[a] or {{}})[k] or 0 end,
+            EEex_Area_SetVariableInt = function(a, k, v) vars[a] = vars[a] or {{}}; vars[a][k] = v end,
+            EEex_GameState_GetGlobalInt = function() return 0 end,
+            EEex_Resource_Fetch = function(res, kind)
+                if res == 'AR0701SR' and kind == 'BMP' then
+                    return {{Demand = function() return bmpBytes end, nSize = #bmpBytes}}
+                end
+                return nil
+            end,
+            EEex_UDToPtr = function(t)
+                if type(t) == 'table' then return 1000 end
+                if type(t) == 'userdata' then return t._ptr end
+                return 0
+            end,
+            EEex_ReadU8 = function(ptr) return bmpBytes[ptr - 1000 + 1] or 0 end,
+            EEex_ReadU16 = function(addr) return mem[addr] or 0 end,
+            EEex_WriteU16 = function(addr, v) mem[addr] = v end,
+            EEex_Read32 = function(addr) return mem[addr] or 0 end,
+            EEex_Write32 = function(addr, v) mem[addr] = v end,
+        }}
+        local function at(t)
+            g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = t
+        end
+        local function var(name) return (vars[area] or {{}})[name] or 0 end
+        local api = respawnMod.new(g, {{hookListeners = false, isEnabled = function() return true end}})
+
+        -- Far from all: nothing held; the game's own wait on sp2 stays as the game set it; the earlier hold on
+        -- the one-time sp4 is undone to its own 2 and the area forgets it.
+        api:step()
+        assert(mem[0x20000 + 0xDA] == 0 and mem[0x40000 + 0xDA] == 2)
+        assert(mem[0x30000 + 0xDA] == 5 and mem[0x30000 + 0xF4] == 600, mem[0x30000 + 0xDA])
+        assert(mem[0x50000 + 0xDA] == 2 and var('BGSE_SM_2000_800_1') == 0, mem[0x50000 + 0xDA])
+        assert(api:inspect().held == 0 and api:inspect().counts.recovered == 1)
+
+        -- In sight of sp1: held with bits 1 and 4 (0 -> 5), its own bits kept in the area (0 + 1). The one-time
+        -- point beside it is not held.
+        pc.m_pos.x = 700
+        at(1015)
+        api:step()
+        assert(mem[0x20000 + 0xDA] == 5 and mem[0x20000 + 0xF4] == 150)
+        assert(var('BGSE_SM_400_400_1') == 1 and var('BGSE_SP_400_400_1') == 1915)
+        assert(mem[0x40000 + 0xDA] == 2 and var('BGSE_SM_420_420_1') == 0)
+
+        -- A reload forgets the engine's memory: the hold comes back from the area and goes on.
+        mem[0x20000 + 0xF4] = 20
+        api:invalidate()
+        at(1030)
+        api:step()
+        assert(api:inspect().held == 1 and api:inspect().counts.recovered == 2)
+        assert(mem[0x20000 + 0xDA] == 5 and mem[0x20000 + 0xF4] == 150)
+
+        -- The party leaves for another area and comes back after the cooldown, far off: the hold is undone to
+        -- the point's own bits (0, not 1), and the area forgets it.
+        visible = elsewhere
+        at(1045)
+        api:step()
+        visible = area
+        pc.m_pos.x = 1500
+        at(2000)
+        api:step()
+        assert(mem[0x20000 + 0xDA] == 0 and mem[0x20000 + 0xF4] == 0, mem[0x20000 + 0xDA])
+        assert(var('BGSE_SM_400_400_1') == 0 and var('BGSE_SP_400_400_1') == 0)
+        assert(api:inspect().held == 0 and api:inspect().counts.recovered == 3)
+
+        -- Held again, then a reload and the respawn switch off: the point gets its own bits back.
+        pc.m_pos.x = 700
+        at(2015)
+        api:step()
+        assert(mem[0x20000 + 0xDA] == 5 and var('BGSE_SM_400_400_1') == 1)
+        api:invalidate()
+        api:setRespawnsEnabled(false)
+        assert(mem[0x20000 + 0xDA] == 0 and mem[0x20000 + 0xF4] == 90, mem[0x20000 + 0xDA])
+        assert(var('BGSE_SM_400_400_1') == 0)
+
+        -- The game's own wait on sp2 and the one-time sp3 were never touched.
+        assert(mem[0x30000 + 0xDA] == 5 and mem[0x30000 + 0xF4] == 600)
+        assert(mem[0x40000 + 0xDA] == 2)
+        """,
+    )
