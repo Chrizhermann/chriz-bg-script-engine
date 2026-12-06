@@ -102,6 +102,13 @@ function M.new(config)
         end
         return values.copy(r.value)
     end
+    -- Ends one lease that was never dispatched. Every other lease and attempt, of any adapter, stays.
+    function api:release(token)
+        local l=type(token)=='table' and leases[token.id]
+        if not l then return false end
+        leases[token.id]=nil;unlock(l.actor,token.id)
+        return true
+    end
     function api:observe(attemptId,event)
         reap(config.clock:now())
         local r=records[attemptId];if not r then return nil,'unknown-attempt' end

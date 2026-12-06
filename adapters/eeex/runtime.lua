@@ -2,6 +2,8 @@
 -- choice attached. Without the director or the choice (either failed to start) the gate still
 -- installs, and SCS runs its rounds as before. The choice follows Baldur.lua's [BGSE] Choice
 -- (on unless 0) and takes the designed encounters' orders (combat-intent/encounters.lua).
+-- A part that fails to start is named with its error in inspect().startupErrors and once in the
+-- log (print), never in the game.
 local hook=require('adapters.eeex.hook')
 local director=require('adapters.eeex.director')
 local choice=require('adapters.eeex.choice')
@@ -12,19 +14,28 @@ local encounters=require('combat-intent.encounters')
 local M={}
 function M.install(g,options)
     options=options or {}
+    local startupErrors={}
+    local function start(name,make,...)
+        local ok,value=pcall(make,...)
+        if ok then return value end
+        startupErrors[name]=tostring(value):sub(1,200)
+        local say=rawget(g,'print') or print
+        if type(say)=='function' then pcall(say,'[BGSE] '..name..' did not start: '..startupErrors[name]) end
+        return nil
+    end
     if options.director==nil then
-        local ok,value=pcall(director.new,g,{shouts=hook.ini(g,'Shouts')~=0})
-        if ok then options.director=value end
+        options.director=start('director',director.new,g,{shouts=hook.ini(g,'Shouts')~=0})
     end
     local ambushesOn=hook.ini(g,'Ambushes')~=0
     local respawnsOn=hook.ini(g,'Respawns')~=0
     options.ambushes=ambushesOn
     if options.choice==nil then
-        local ok,value=pcall(choice.new,g,{director=options.director,enabled=hook.ini(g,'Choice')~=0,
-            prebuffs=hook.ini(g,'Prebuffs')~=0,contingencies=hook.ini(g,'Contingencies')~=0,
-            defensiveContingencies=hook.ini(g,'DefensiveContingencies',0)==1,
-            shouts=hook.ini(g,'Shouts')~=0,ambushes=ambushesOn,orders=encounters.orders()})
-        if ok then options.choice=value end
+        options.choice=start('choice',function()
+            return choice.new(g,{director=options.director,enabled=hook.ini(g,'Choice')~=0,
+                prebuffs=hook.ini(g,'Prebuffs')~=0,contingencies=hook.ini(g,'Contingencies')~=0,
+                defensiveContingencies=hook.ini(g,'DefensiveContingencies',0)==1,
+                shouts=hook.ini(g,'Shouts')~=0,ambushes=ambushesOn,orders=encounters.orders()})
+        end)
     end
     local own=options.choice
     if own then
@@ -38,31 +49,32 @@ function M.install(g,options)
     local challengeDefault=challengeOn and 1 or 0
     local uiInstance=options.ui
     if uiInstance==nil then
-        local ok,value=pcall(ui.new,g,{playerDefensiveContingencies=hook.ini(g,'PlayerDefensiveContingencies',challengeDefault)==1})
-        if ok then uiInstance=value end
+        uiInstance=start('ui',ui.new,g,
+            {playerDefensiveContingencies=hook.ini(g,'PlayerDefensiveContingencies',challengeDefault)==1})
     end
     local rootRef=nil
     local respawnInstance=options.respawn
     if respawnInstance==nil then
-        local ok,value=pcall(respawn.new,g,{respawns=respawnsOn,ambushes=ambushesOn,
+        respawnInstance=start('respawn',respawn.new,g,{respawns=respawnsOn,ambushes=ambushesOn,
             hookListeners=(options.arena==false),hookDestroyed=true,
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end})
-        if ok then respawnInstance=value end
     end
     local arenaInstance=options.arena
     if arenaInstance==nil then
-        local ok,value=pcall(arena.new,g,{enabled=hook.ini(g,'ArenaLocks',challengeDefault)==1,
-            locks=encounters.arenaLocks(),hookDestroyed=true,
-            isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end,
-            onTick=function() if respawnInstance then respawnInstance:fastStep() end end,
-            onInit=function() if respawnInstance then respawnInstance:invalidate() end end})
-        if ok then arenaInstance=value end
+        arenaInstance=start('arena',function()
+            return arena.new(g,{enabled=hook.ini(g,'ArenaLocks',challengeDefault)==1,
+                locks=encounters.arenaLocks(),hookDestroyed=true,
+                isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end,
+                onTick=function() if respawnInstance then respawnInstance:fastStep() end end,
+                onInit=function() if respawnInstance then respawnInstance:invalidate() end end})
+        end)
     end
     local root=hook.install(g,options)
     rootRef=root
     root.ui=uiInstance
     root.arena=arenaInstance
     root.respawn=respawnInstance
+    root.startupErrors=startupErrors
     function root.setDefensiveContingencies(value,persist)
         if own then own:setDefensiveContingencies(value) end
         if persist then hook.store(g,'DefensiveContingencies',value) end
@@ -100,6 +112,9 @@ function M.install(g,options)
     function root.inspect()
         local state=baseInspect()
         state.challengeMode=challengeOn
+        local failed={}
+        for name,err in pairs(startupErrors) do failed[name]=err end
+        state.startupErrors=failed
         if uiInstance then state.ui=uiInstance:inspect() end
         if arenaInstance then state.arena=arenaInstance:inspect() end
         if respawnInstance then state.respawn=respawnInstance:inspect() end

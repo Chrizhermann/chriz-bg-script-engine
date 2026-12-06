@@ -70,13 +70,15 @@ function M.new(config)
         local request,why=combat.revalidate(proposal,first.decision,config.maxProposalAgeTicks,admission)
         if not request then return nil,why end
         local token,why=manager:acquire(id,first.ownership,first.context);if not token then return nil,why end
+        -- A refusal from here on ends this creature's lease only: other creatures' actions in flight under the
+        -- same adapter keep their attempts (a failed sample has disabled the whole adapter already).
         local second,why=read(id)
-        if not second then manager:invalidate('sample-error',id.adapterId);return nil,why end
+        if not second then manager:release(token);return nil,why end
         local stillAllowed,why=allowed(id)
-        if not stillAllowed then manager:invalidate(why,id.adapterId);return nil,why end
+        if not stillAllowed then manager:release(token);return nil,why end
         local current,why=combat.revalidate(proposal,second.decision,config.maxProposalAgeTicks,admission)
         if not current or not values.equal(request,current) then
-            manager:invalidate('candidate-changed',id.adapterId);return nil,why or 'candidate-changed'
+            manager:release(token);return nil,why or 'candidate-changed'
         end
         second.ownership.targetLegal=true -- produced only by the fresh closed revalidator
         local result,why=manager:dispatch(token,second.ownership,second.context,current,function(r)
