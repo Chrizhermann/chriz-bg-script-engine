@@ -432,12 +432,20 @@ local landing=targeting.landing
 -- How long a condition holds on e when e gets a save every few seconds to break free
 -- (combat-intent/harm.lua).
 M.brokenFree=harm.brokenFree
+-- How long a miss is remembered after the last one (three rounds): protections the caster cannot
+-- see run out (Shield against Magic Missile, a potion's resistance), and a miss may be a heal or
+-- regeneration that came in the same moment, so a spell is tried again (audit, 2026-12-06).
+M.missTicks=270
 -- How much of a remembered failure still counts: a spell that missed e without a save and
--- without magic resistance to blame met an immunity.
+-- without magic resistance to blame met an immunity. input.missedAt holds the tick of each
+-- entry's last miss; an entry older than M.missTicks no longer counts.
 local function remembered(input,resref,e,role)
     if not input.mind.memory or type(input.memory)~='table' then return 1 end
-    local misses=input.memory[resref..':'..tostring(e.id)]
+    local key=resref..':'..tostring(e.id)
+    local misses=input.memory[key]
     if not number(misses) or misses<=0 then return 1 end
+    local at=type(input.missedAt)=='table' and input.missedAt[key] or nil
+    if number(at) and number(input.tick) and input.tick-at>M.missTicks then return 1 end
     local saves=type(role.save)=='table' and next(role.save)~=nil
     if not saves and not (number(e.mr) and e.mr>0) then return 0 end
     if misses>=3 then return 0 end

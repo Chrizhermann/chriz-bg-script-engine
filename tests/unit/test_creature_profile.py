@@ -82,6 +82,39 @@ def test_snapshot_reads_spells_buttons_items_and_levels(backend):
 
 
 @pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
+def test_snapshot_silenced_caster_cannot_use_its_spells(backend):
+    """Silence (active state 0x1000) leaves the spell buttons enabled; the snapshot takes it from the state:
+    wizard and priest spells are not usable unless their file says they may be cast when silenced, as
+    Vocalize's does; innate abilities stay usable."""
+    lua = importlib.import_module(f'lupa.{backend}').LuaRuntime(encoding='latin-1')
+    lua.execute("package.path = ... .. '/?.lua;' .. package.path", ROOT.as_posix())
+    vocal = bytearray(BOLT)
+    vocal[0x18:0x1C] = (0x400 | 0x02000000).to_bytes(4, 'little')
+    lua.execute(FAKE, lua.table_from({**FILES, 'SPL:BOLT': BOLT, 'SPL:VOCAL': bytes(vocal)}), True)
+    lua.execute(SPRITE)
+    snapshot = to_py(lua, lua.execute('''
+        local mage = sprite.m_memorizedSpellsMage
+        sprite.m_memorizedSpellsMage = {getReference = function(_, level)
+            if level == 1 then return {{m_spellId = {get = function() return 'VOCAL' end}, m_flags = 1}} end
+            return mage:getReference(level)
+        end}
+        local buttons = sprite.GetQuickButtons
+        sprite.GetQuickButtons = function(self, kind, exists)
+            local list = buttons(self, kind, exists)
+            if kind == 2 then list[#list + 1] = {m_count = 1, m_bDisabled = 0, m_abilityId = {m_res = {get = function() return 'VOCAL' end}}} end
+            if kind == 4 then list[1].m_bDisabled = 0 end
+            return list
+        end
+        G.EEex_Sprite_GetState = function() return 0x1000 + 0x4000 end
+        return creature.read(G, sprite, reader)'''))
+    usable = {row['resref']: row['usable'] for row in snapshot['spells']}
+    assert usable == {'VOCAL': True, 'BOLT': False, 'GONE': False, 'SPWI304': True}, usable
+    lua.execute('G.EEex_Sprite_GetState = function() return 0x4000 end')
+    usable = {row['resref']: row['usable'] for row in to_py(lua, lua.execute('return creature.read(G, sprite, reader)'))['spells']}
+    assert usable == {'VOCAL': True, 'BOLT': True, 'GONE': False, 'SPWI304': True}, usable
+
+
+@pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
 def test_snapshot_failure_is_nil_and_frees_the_buttons(backend):
     lua = runtime(backend)
     assert lua.execute('''

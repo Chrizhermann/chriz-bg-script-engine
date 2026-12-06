@@ -445,6 +445,14 @@ i9.frame.allies={fighter(2,{x=150})}
 i9.frame.enemies={enemy(11,{wards={ward(120,{source='TESTPFMW',secondary=7,power=8,level=15},{p2=1})}})}
 local opt=removal.options(i9)[1]
 assert(opt and opt.at==15 and opt.lands[11]==1)
+-- A fighter/mage dispels at the level the engine casts its spell at (the row's casterLevel, its
+-- mage level), not at its highest level (audit, 2026-12-06).
+i9.spells[1].casterLevel=13
+opt=removal.options(i9)[1]
+assert(opt and opt.at==13 and opt.lands[11]==1)
+local mageLevel=removal.on(i9,dispel,i9.frame.enemies[1],3)
+i9.spells[1].casterLevel=nil
+assert(mageLevel>0 and mageLevel<removal.on(i9,dispel,i9.frame.enemies[1],3))
 i9.spells={row('TESTBRCH',breach,5)}
 opt=removal.options(i9)[1]
 assert(opt and opt.at==nil and opt.lands==nil)

@@ -170,9 +170,10 @@ factories["kernel.hook"]=function(require)
 -- duties are owed until the hook's response runs, which hands them to config.perform before the
 -- engine's own actions.
 -- The engine's own hook (2026-11-10): a fight script that is not SCS's carries one hook block at its
--- top, registered with the family 'auto'. It decides only for a creature none of whose scripts is
--- SCS-hooked (those keep their SCS identity and their guarded blocks), with the family
--- config.resolve gives the creature (by its side and class; nil for one the engine does not drive).
+-- top, registered with the family 'auto'. It decides for a creature config.resolve gives a family (by
+-- its side and class; nil for one the engine does not drive): as that family, or, with an SCS-hooked
+-- script below it, as that script's family (the SCS script would never be reached past the fight
+-- blocks of the script above; 2026-12-06). An SCS-hooked script above it decides first.
 -- The rest of such a script is walked like a lower script: its fight blocks are the engine's, its
 -- other blocks are duties.
 -- Story targets (Christopher, 2026-11-10: a creature the engine takes over keeps what it was known
@@ -239,7 +240,7 @@ function M.new(config)
     -- owingLimit, creatures that died on their story, every record goes).
     local stories,storied={},0
     local counts={reached=0,repeats=0,claimed=0,acted=0,held=0,renewed=0,skipped=0,stale=0,errors=0,observeErrors=0,
-        heldErrors=0,owed=0,dutiesHanded=0,dutiesDropped=0,dutyErrors=0,stories=0,storyErrors=0}
+        heldErrors=0,owed=0,dutiesHanded=0,dutiesDropped=0,dutyErrors=0,stories=0,storyErrors=0,aboveScs=0}
     local declines={}
     local log=trace.new(config.traceCapacity or 64)
     local api={}
@@ -415,14 +416,20 @@ function M.new(config)
             if seen.script~=script then return decline('lower-script') end
         end
         bump(counts,'reached')
-        -- The engine's own hook above an SCS-hooked script stands back without an answer: the SCS
-        -- script decides in this pass, with its guarded blocks.
+        -- The engine's own hook above an SCS-hooked script decides as that script's family (what
+        -- api:driver names). Its own script runs first in every pass, and its fight blocks end the pass
+        -- before SCS's are reached (UMBHUL01's See-AttackReevaluate above SCS's DW2MC2MO): standing back
+        -- would leave the creature to that plain script. The SCS script declines as the lower one.
         local rest
         if auto and below then
             local found,list=pcall(below,id,script)
             if found and type(list)=='table' then
                 for _,name in ipairs(list) do
-                    if scs(name) then return decline('scs-script') end
+                    if scs(name) then
+                        family=hooked[name:lower()]
+                        bump(counts,'aboveScs')
+                        break
+                    end
                 end
                 rest=list
             end
@@ -1246,7 +1253,8 @@ H[101]=function(c,e,who,p) blocks(c,e,who,p,'immune','opcodes',e.p2) end
 H[102]=function(c,e,who,p) blocks(c,e,who,p,'immune','levels',e.p1) end
 H[197]=function(c,e,who,p) blocks(c,e,who,p,'bounce','projectiles',e.p2) end
 H[198]=function(c,e,who,p) blocks(c,e,who,p,'bounce','opcodes',e.p2) end
-H[199]=function(c,e,who,p) blocks(c,e,who,p,'bounce','levels',e.p2) end
+-- 199 names its power level in parameter 1, 200, 201 and 259 in parameter 2 (IESDP).
+H[199]=function(c,e,who,p) blocks(c,e,who,p,'bounce','levels',e.p1) end
 H[200]=function(c,e,who,p) blocks(c,e,who,p,'bounce','levels',e.p2,e.p1) end
 H[201]=function(c,e,who,p) blocks(c,e,who,p,'deflect','levels',e.p2,e.p1) end
 H[259]=function(c,e,who,p) blocks(c,e,who,p,'trap','levels',e.p2,e.p1) end
@@ -2126,9 +2134,12 @@ M.STATE={sleeping=0x1,panic=0x4,stunned=0x8,invisible=0x10,helpless=0x20,reallyD
 -- sense.lua).
 M.DISABLED=0x8010002D
 local UNSEEN=M.STATE.invisible+M.STATE.improvedInvisible
--- Actions that cast: Spell, SpellPoint, ForceSpell, ForceSpellPoint, ReallyForceSpell,
--- SpellNoDec, SpellPointNoDec, ReallyForceSpellPoint.
-M.CASTS={[31]=true,[95]=true,[113]=true,[114]=true,[181]=true,[191]=true,[192]=true,[337]=true}
+-- Actions that cast (ACTION.IDS of an EET install): Spell, SpellPoint, ForceSpell,
+-- ForceSpellPoint, ReallyForceSpell, SpellNoDec, SpellPointNoDec, ReallyForceSpellDead,
+-- ForceSpellRange, ForceSpellPointRange, ReallyForceSpellPoint and EEex's SpellObjectOffset,
+-- its NoDec, Force and ReallyForce forms (476-479).
+M.CASTS={[31]=true,[95]=true,[113]=true,[114]=true,[181]=true,[191]=true,[192]=true,[240]=true,
+    [318]=true,[319]=true,[337]=true,[476]=true,[477]=true,[478]=true,[479]=true}
 -- Projectiles built into the engine (no PRO file) that hit one creature: Magic Missile's.
 M.builtinSingle={}
 for n=68,78 do M.builtinSingle[n]=true end
@@ -4662,10 +4673,12 @@ function M.shield(roles)
         for level in pairs(type(immune.levels)=='table' and immune.levels or {}) do
             if number(level) then s.all[level]=true end
         end
+        -- Each turning, deflection and trap covers exactly its own power level (IESDP 199-201,
+        -- 259); Spell Deflection and Spell Turning carry one effect for each level.
         for _,field in ipairs({'deflectBy','bounceBy','trapBy'}) do
             local by=type(p[field])=='table' and p[field].levels
-            for top in pairs(type(by)=='table' and by or {}) do
-                if number(top) then for level=1,math.min(top,9) do s.personal[level]=true end end
+            for level in pairs(type(by)=='table' and by or {}) do
+                if number(level) and level>=1 and level<=9 then s.personal[level]=true end
             end
         end
         for _ in pairs(type(immune.schools)=='table' and immune.schools or {}) do s.schools=s.schools+1 end
@@ -6928,6 +6941,16 @@ end
 -- The worth of a removal spell on enemy e once it lands, r rounds before the horizon ends, the
 -- reason when it is none, and the chance it lands. It can be below zero: then the removal frees e
 -- of more than it opens. area: the spell is cast as an area (a dispel's chance, M.belief).
+-- The caster level spell is cast at: its row's casterLevel (adapters/eeex/creature.lua reads the
+-- engine's level for the spell, a fighter/mage's mage level), else the caster's highest level.
+local function castLevel(input,spell)
+    for _,row in ipairs(list(input.spells)) do
+        if type(row)=='table' and (row.spell==spell or (row.resref~=nil and row.resref==spell.resref)) and number(row.casterLevel) then
+            return row.casterLevel
+        end
+    end
+    return input.frame.self.level
+end
 function M.on(input,spell,e,r,area,following)
     local mind=input.mind
     local killBonus=number(mind.killBonus) and mind.killBonus or 0
@@ -6946,7 +6969,7 @@ function M.on(input,spell,e,r,area,following)
     if kinds.destroy or (kinds.summons and summoned(e)) then return share*land*(targeting.health(e)+killBonus) end
     if r<=0 then return 0,'no-time' end
     local wards=type(e.wards)=='table' and e.wards or {}
-    local chance,purge=M.taken(role,wards,input.frame.self.level,M.belief(input,e,area),reads)
+    local chance,purge=M.taken(role,wards,castLevel(input,spell),M.belief(input,e,area),reads)
     local gone,n,sum=nil,0,0
     for i,p in pairs(chance) do
         if p>0 then gone=gone or {};gone[i]=true;n=n+1;sum=sum+p end
@@ -7212,7 +7235,7 @@ function M.options(input,rejected,attack)
                     local value=best.worth*through
                     local option={resref=row.resref,kind='removal',worth=value,cost=cost,score=value-cost,hits=best.hits,
                         slack=0,speed=number(spell.speed) and spell.speed or 0,release=spell.release or nil,walk=best.aim.walk}
-                    option.at=M.dispelAt(role,caster.level)
+                    option.at=M.dispelAt(role,number(row.casterLevel) and row.casterLevel or caster.level)
                     if option.at then option.lands=best.lands;option.insight=M.insight(input) end
                     local aim=best.aim
                     if aim.self then option.self=true;option.mode='self-area'
@@ -8177,12 +8200,20 @@ local landing=targeting.landing
 -- How long a condition holds on e when e gets a save every few seconds to break free
 -- (combat-intent/harm.lua).
 M.brokenFree=harm.brokenFree
+-- How long a miss is remembered after the last one (three rounds): protections the caster cannot
+-- see run out (Shield against Magic Missile, a potion's resistance), and a miss may be a heal or
+-- regeneration that came in the same moment, so a spell is tried again (audit, 2026-12-06).
+M.missTicks=270
 -- How much of a remembered failure still counts: a spell that missed e without a save and
--- without magic resistance to blame met an immunity.
+-- without magic resistance to blame met an immunity. input.missedAt holds the tick of each
+-- entry's last miss; an entry older than M.missTicks no longer counts.
 local function remembered(input,resref,e,role)
     if not input.mind.memory or type(input.memory)~='table' then return 1 end
-    local misses=input.memory[resref..':'..tostring(e.id)]
+    local key=resref..':'..tostring(e.id)
+    local misses=input.memory[key]
     if not number(misses) or misses<=0 then return 1 end
+    local at=type(input.missedAt)=='table' and input.missedAt[key] or nil
+    if number(at) and number(input.tick) and input.tick-at>M.missTicks then return 1 end
     local saves=type(role.save)=='table' and next(role.save)~=nil
     if not saves and not (number(e.mr) and e.mr>0) then return 0 end
     if misses>=3 then return 0 end
@@ -11724,7 +11755,10 @@ local function named(s,name) return type(name)=='string' and name~='' and s==nam
 local function merged(custom)
     if type(custom)~='table' then return M.CONFIG end
     local out={}
-    for k,v in pairs(M.CONFIG) do out[k]=custom[k]~=nil and custom[k] or v end
+    -- A custom false (freeRestBuffs=false) switches a default off: no and/or here.
+    for k,v in pairs(M.CONFIG) do
+        if custom[k]~=nil then out[k]=custom[k] else out[k]=v end
+    end
     return out
 end
 
@@ -12084,16 +12118,30 @@ end
 
 -- Whether classified spell c is unsuitable to put inside an automated package (sequencer/contingency
 -- builders themselves, conjured slot-locking weapons, berserk/shapechange, or partial/unclassified).
+-- The labels are combat-intent/spells.lua's: a change of shape on the caster is the buff
+-- 'shapechange' (opcode 135), a change into another creature the summons 'transform' (151).
 local function unusableInPackage(c)
     if type(c)~='table' or c.partial or type(c.roles)~='table' then return true end
     if type(c.roles.prepare)=='table' then return true end
     if c.weapons~=nil or c.weapon~=nil or c.touch~=nil then return true end
     local p=c.roles.protection
     local b=c.roles.buff
+    local sm=c.roles.summon
     local pk=type(p)=='table' and p.kinds or nil
     local bk=type(b)=='table' and b.kinds or nil
-    if (pk and (pk.sanctuary or pk.form)) or (bk and (bk.berserk or bk.form)) then return true end
+    local sk=type(sm)=='table' and sm.kinds or nil
+    if pk and pk.sanctuary then return true end
+    if bk and (bk.berserk or bk.shapechange) then return true end
+    if sk and sk.transform then return true end
     return false
+end
+
+-- Whether a protection keeps whole spells out by level, school or secondary type (Globe of
+-- Invulnerability, Spell Immunity, Spell Shield) rather than single effects or projectiles (Death
+-- Ward, Mind Blank, Protection from Normal Missiles).
+local function wardsSpells(p)
+    local by=type(p)=='table' and p.immuneBy or nil
+    return type(by)=='table' and (by.levels~=nil or by.schools~=nil or by.secondaries~=nil)
 end
 
 -- Score a candidate spell for self-defensive Contingency / emergency Chain Contingency.
@@ -12104,16 +12152,19 @@ local function defensiveScore(c)
     local b=c.roles.buff
     if not p and not b then return 0 end
     local pk=p and p.kinds or {}
-    local bk=b and b.kinds or {}
+    -- The labels are combat-intent/spells.lua's protection kinds: bounce (Spell Turning, opcodes
+    -- 197-200), deflect (Spell Deflection, 201), trap (Spell Trap, 259), immune with immuneBy
+    -- (Globe of Invulnerability 102, Spell Immunity 204, Death Ward and Mind Blank 101), resist
+    -- (Protection from the Elements, 27-31, 84-89), saves and magicResistance (stat bonuses).
     local s=(tonumber(c.level) or 1)*2
     if pk.weapons then s=s+50 end
     if pk.improvedInvisible then s=s+30 end
     if pk.stoneskin then s=s+28 end
-    if pk.turning or pk.trap or pk.deflection or pk.spellShield or pk.screen then s=s+24 end
-    if pk.globe then s=s+18 end
+    if pk.bounce or pk.deflect or pk.trap then s=s+24 end
+    if pk.immune and wardsSpells(p) then s=s+18 end
     if pk.mirror then s=s+15 end
-    if pk.mind or pk.death or pk.elements or pk.magicDamage then s=s+12 end
-    if pk.armor or bk.ac or bk.saves then s=s+8 end
+    if (pk.immune and not wardsSpells(p)) or pk.resist or pk.freeAction or pk.chaosShield then s=s+12 end
+    if pk.armor or pk.armorVsType or pk.saves or pk.magicResistance or pk.blur then s=s+8 end
     return s
 end
 
@@ -14686,12 +14737,17 @@ M.buttons={2,4}
 M.slots=39
 -- LEVEL, LEVEL2 and LEVEL3 in STATS.IDS.
 M.levelStats={34,68,69}
+-- STATE_SILENCED in the active state, and the spell file's flag for a spell that may be cast all the
+-- same (0x02000000: Vocalize has it, and many innate abilities).
+M.SILENCED=0x1000
+M.CASTABLE_SILENCED=0x02000000
 
 local function clean(value)
     return (value:match('^[^%z]*'):gsub('[a-z]',function(c) return string.char(c:byte()-32) end))
 end
 
--- Spells the engine would let the creature cast now (a silenced caster's buttons are disabled).
+-- Spells the engine offers on the creature's buttons now. A silenced caster's buttons stay enabled
+-- (ACT-02: the flag stayed false while silence held); read() takes silence from the active state.
 local function usable(g,sprite)
     local found={}
     for _,kind in ipairs(M.buttons) do
@@ -14758,10 +14814,22 @@ local function read(g,sprite,resources)
         level=level,spells=memorized(g,sprite),items=items(g,equipment),
         selectedWeapon=equipment.m_selectedWeapon,selectedAbility=equipment.m_selectedWeaponAbility}
     local found=usable(g,sprite)
+    -- A silenced caster's wizard or priest spell starts and ends at once, spending nothing and
+    -- doing nothing (ACT-02), unless its file lets it be cast when silenced. Innate abilities stay.
+    local silenced=false
+    if type(g.EEex_Sprite_GetState)=='function' then
+        local ok,state=pcall(g.EEex_Sprite_GetState,sprite)
+        silenced=ok and type(state)=='number' and math.floor(state/M.SILENCED)%2==1
+    end
     for _,row in ipairs(snapshot.spells) do
         row.usable=found[row.resref]==true
+        local spell=resources and resources.get('SPL',row.resref)
+        if silenced and row.usable and row.list~='innate' then
+            local flags=type(spell)=='table' and spell.flags or 0
+            row.usable=math.floor(flags/M.CASTABLE_SILENCED)%2==1
+        end
         -- The engine's level check reads the spell file, so ask only for spells the game has.
-        if resources and resources.get('SPL',row.resref) then
+        if spell then
             local ok,value=pcall(g.EEex_Sprite_GetCasterLevelForSpell,sprite,row.resref,false)
             if ok and type(value)=='number' then row.casterLevel=value end
         end
@@ -15361,6 +15429,12 @@ M.modalTicks=8
 M.aimTicks=150
 -- An enemy farther than twice the sight range cannot just have hit the creature: an old name.
 M.hitRange=896
+-- The game names the last enemy to hit a creature until another one hits it, so poison, a zone or a
+-- bleeding wound name the old hitter again. The same enemy hit once more only if it could from where
+-- it stands: within hitDrift of the spot of its last hit (an archer shooting on), or within strikeRange
+-- of the creature (a weapon's reach, 64, with room for both bodies).
+M.hitDrift=48
+M.strikeRange=160
 -- STATS.IDS DETECTILLUSIONS; the modal state of the Find Traps mode (MODAL.IDS DETECTTRAPS), in which
 -- a rogue's Detect Illusion works; and of the stealth mode (MODAL.IDS STEALTH): a rogue hiding in
 -- shadows keeps its hide (combat-intent/stealth.lua), as the game has one mode at a time.
@@ -15398,7 +15472,7 @@ function M.new(g,options)
     local states,stateCount={},0
     local counts={hunts=0,walks=0,looks=0,returns=0,gaveUp=0,detects=0,modals=0,teleports=0,hitClues=0,guards=0,
         stuck=0,guardFailures=0,awaits=0,guardWalks=0,readyFailures=0,doors=0,doorsOpened=0,doorsShut=0,
-        doorFailures=0,unlocks=0,blocked=0,calls=0,callFailures=0,reaims=0}
+        doorFailures=0,unlocks=0,blocked=0,calls=0,callFailures=0,reaims=0,oldHitter=0}
     local seeker={}
     local doorError
     -- The area's doors, read once a tick for each area.
@@ -15577,15 +15651,36 @@ function M.new(g,options)
     -- A hit from an enemy the creature does not see (it sees none): its hit points dropped since it
     -- was last looked at, and the game names that enemy as the last to hit it. The clue is where the
     -- enemy stands, near when the creature sees the spot.
+    local function hitter(sprite)
+        local ok,id=pcall(function() return sprite.m_lHitter.m_Instance end)
+        if not ok or type(id)~='number' or id<=0 then return nil end
+        local object=g.EEex_GameObject_Get(id)
+        if not object or not g.EEex_GameObject_IsSprite(object,false) then return nil end
+        return id,object
+    end
+    -- Where the last named hitter stood when it was taken as one (s.struck), from the creature's first
+    -- look on: a name the game kept from before is no new hit.
+    local function remember(s,sprite)
+        local id,object=hitter(sprite)
+        s.struck=id and {id=id,x=object.m_pos.x,y=object.m_pos.y} or nil
+    end
     local function hit(s,sprite,frame,tick,lost)
-        local ok,hitter=pcall(function() return sprite.m_lHitter.m_Instance end)
-        if not ok or type(hitter)~='number' or hitter<=0 then return end
-        local object=g.EEex_GameObject_Get(hitter)
-        if not object or not g.EEex_GameObject_IsSprite(object,false) then return end
+        local id,object=hitter(sprite)
+        if not id then return end
         local side=sense.side(object.m_typeAI.m_EnemyAlly)
         if side==nil or side==sense.side(frame.self.ea) then return end
+        local okArea,area=pcall(function() return (object.m_pArea.m_resref:get():match('^[^%z]*'):upper()) end)
+        if okArea and type(frame.area)=='string' and frame.area~='' and area~=frame.area then return end
         local at={x=object.m_pos.x,y=object.m_pos.y}
         if targeting.distance(frame.self,at)>M.hitRange then return end
+        local before=s.struck
+        if before and before.id==id and targeting.distance(before,at)>M.hitDrift
+                and targeting.distance(frame.self,at)>M.strikeRange then
+            counts.oldHitter=counts.oldHitter+1
+            return
+        end
+        s.struck={id=id,x=at.x,y=at.y}
+        local hitter=id
         local near=sense.sees(g,sprite,at.x,at.y)
         s.hits[hitter]={kind='hit',id=hitter,x=at.x,y=at.y,tick=tick,near=near}
         counts.hitClues=counts.hitClues+1
@@ -15714,6 +15809,8 @@ function M.new(g,options)
         if type(s.hp)=='number' and type(self.hp)=='number' and self.hp<s.hp then
             s.fought=tick
             hit(s,sprite,frame,tick,s.hp-self.hp)
+        elseif s.hp==nil then
+            remember(s,sprite)
         end
         s.hp=self.hp
         local patience=search.patience({mind=m,frame=frame})
@@ -16817,7 +16914,7 @@ function M.new(g,options)
     local singles,singleCount={},0
     -- profiles: each summoned creature as a fighter, by resref (false when it cannot be read).
     local profiles,profileCount={},0
-    local pending,running,judging,memory={},{},{},{}
+    local pending,running,judging,memory,missedAt={},{},{},{},{}
     -- lastDefence: the tick each creature last started a defence; known: the creatures that
     -- asked the engine (hooked mages and priests); stopCasts: what the holder of the running
     -- Time Stop started in it.
@@ -17292,6 +17389,27 @@ function M.new(g,options)
 
     -- Whether a creature carries an effect of cast a's spell. An effect a spell lands through a
     -- sub-spell or an EFF file names that as its source (the classifier's sources).
+    -- What a caster remembers of its casts on a target (key: resref:target): a hit forgets the
+    -- misses, a miss counts one more and when it came (missedAt). Returns the misses.
+    local function note(caster,key,hit,tick)
+        local mine=memory[caster] or {}
+        memory[caster]=mine
+        local at=missedAt[caster] or {}
+        missedAt[caster]=at
+        if hit then mine[key]=nil;at[key]=nil
+        else mine[key]=(mine[key] or 0)+1;at[key]=tick end
+        return mine[key]
+    end
+    -- What id still remembers at tick: misses older than choice.missTicks are forgotten.
+    local function recall(id,tick)
+        local mine,at=memory[id],missedAt[id]
+        if not mine then return {},{} end
+        at=at or {}
+        for key in pairs(mine) do
+            if type(at[key])=='number' and tick-at[key]>choice.missTicks then mine[key]=nil;at[key]=nil end
+        end
+        return mine,at
+    end
     local function carries(target,a)
         local names=type(a.sources)=='table' and a.sources or {[a.resref]=true}
         local hit=false
@@ -17431,11 +17549,9 @@ function M.new(g,options)
         end
         if not hit then hit=carries(target,a) end
         local key=a.resref..':'..a.target
-        local mine=memory[a.caster] or {}
-        memory[a.caster]=mine
-        if hit then counts.hits=counts.hits+1;mine[key]=nil
-        else counts.misses=counts.misses+1;mine[key]=(mine[key] or 0)+1 end
-        record({kind='outcome',tick=a.ended,member=a.caster,spell=a.resref,target=a.target,hit=hit,misses=mine[key]})
+        if hit then counts.hits=counts.hits+1 else counts.misses=counts.misses+1 end
+        local misses=note(a.caster,key,hit,a.ended)
+        record({kind='outcome',tick=a.ended,member=a.caster,spell=a.resref,target=a.target,hit=hit,misses=misses})
     end
     -- A strike whose charge is gone: whether its target lost hit points, became disabled or
     -- carries an effect of the strike. The touch spell it came from (when known) remembers it.
@@ -17452,12 +17568,7 @@ function M.new(g,options)
             if not hit then hit=carries(target,{resref=s.item,sources=s.sources}) end
         end
         if hit then counts.strikeHits=counts.strikeHits+1 else counts.strikeMisses=counts.strikeMisses+1 end
-        if s.spell then
-            local key=s.spell..':'..s.target
-            local mine=memory[s.caster] or {}
-            memory[s.caster]=mine
-            if hit then mine[key]=nil else mine[key]=(mine[key] or 0)+1 end
-        end
+        if s.spell then note(s.caster,s.spell..':'..s.target,hit,tick) end
         record({kind='strike',tick=tick,member=s.caster,item=s.item,spell=s.spell,target=s.target,hit=hit,started=s.tick})
     end
     -- A weapon attack that is over: whether its target lost hit points meanwhile (from any hand), and
@@ -18249,13 +18360,20 @@ function M.new(g,options)
         end
         return false
     end
+    -- Casts castResref at once through opcode 146/148 and spends one memorized spendResref first.
+    -- Returns whether it cast and whether the slot was spent (a cast that failed after the spend
+    -- must not be paid for twice).
     local function instantCast(sprite,castResref,spendResref,point)
         local apply=rawget(g,'EEex_GameObject_ApplyEffect')
-        if type(apply)~='function' then return false end
+        if type(apply)~='function' then return false,false end
         local castUpper=castResref:upper()
         local splRec=reader.get('SPL',castUpper)
-        if not splRec then return false end
-        if spendResref and spendResref~='' and not spendSlot(sprite,spendResref) then return false end
+        if not splRec then return false,false end
+        local spent=false
+        if spendResref and spendResref~='' then
+            if not spendSlot(sprite,spendResref) then return false,false end
+            spent=true
+        end
         local firstAb=type(splRec.abilities)=='table' and splRec.abilities[1]
         local usePoint=point~=nil or (type(firstAb)=='table' and firstAb.target==4)
         local px=point and point.x or sprite.m_pos.x
@@ -18276,7 +18394,7 @@ function M.new(g,options)
             noSave=1,
             immediateResolve=1,
         })
-        return ok
+        return ok,spent
     end
     local function nativePrebuffs()
         return prebuffsOn and type(rawget(g,'EEex_GameObject_ApplyEffect'))=='function'
@@ -18436,16 +18554,21 @@ function M.new(g,options)
                 local sp=e.spend:upper()
                 local cu=e.cast:upper()
                 for _,row in ipairs(type(rows)=='table' and rows or {}) do
-                    if row.resref==sp and type(row.ready)=='number' and row.ready>(used[sp] or 0) then
+                    -- A spell the creature cannot cast now (silenced) is not cast for it either.
+                    if row.resref==sp and row.usable~=false and type(row.ready)=='number' and row.ready>(used[sp] or 0) then
                         used[sp]=(used[sp] or 0)+1
-                        if runInstant and instantCast(sprite,cu,sp,nil) then
+                        local cast,spent=false,false
+                        if runInstant then cast,spent=instantCast(sprite,cu,sp,nil) end
+                        if cast then
                             fired[#fired+1]=cu
                             recordJustPrebuffed(sprite.m_id,now() or 0,{{resref=cu,span=120,
                                 protection=row.spell and row.spell.roles and row.spell.roles.protection or nil,
                                 buff=row.spell and row.spell.roles and row.spell.roles.buff or nil}})
-                        else
+                        elseif not runInstant or spent or spendSlot(sprite,sp) then
+                            -- The slot is spent here, not by a queued RemoveSpellRES, which is not
+                            -- reliable (bg-modding eeex-actions.md): the cast would come for free.
+                            -- A preview (runInstant false) only says what would be cast.
                             out[#out+1]=('ReallyForceSpellRES("%s",Myself)'):format(cu)
-                            out[#out+1]=('RemoveSpellRES("%s")'):format(sp)
                         end
                         break
                     end
@@ -18484,6 +18607,18 @@ function M.new(g,options)
             end
             if hasBit(excl,0x40000000) and CLERIC_EXCL[cls] then return false end
             if hasBit(excl,0x80000000) and DRUID_EXCL[cls] then return false end
+            -- Alignment exclusions, bits 0-5: chaotic, evil, good, neutral (good-evil), lawful, neutral
+            -- (law-chaos), as Holy Smite (evil), Unholy Blight (good) and Fiendish Warding (good, neutral)
+            -- carry them. ALIGNMEN.IDS: law-chaos in the high digit, good-evil in the low one (1, 2, 3).
+            local okA,av=pcall(function() return sprite.m_typeAI and sprite.m_typeAI.m_Alignment end)
+            local align=okA and type(av)=='number' and av or 0
+            if align>0 then
+                local ethics,morals=math.floor(align/16),align%16
+                for flag,bad in pairs({[0x1]=ethics==3,[0x2]=morals==3,[0x4]=morals==1,[0x8]=morals==2,
+                        [0x10]=ethics==1,[0x20]=ethics==2}) do
+                    if bad and hasBit(excl,flag) then return false end
+                end
+            end
             return true
         end
         local maxByList={}
@@ -19028,8 +19163,9 @@ function M.new(g,options)
         local plan=director and director:plan(id,tick) or {}
         local fight=situate(sprite,frame,rows,tick,returning,plan)
         counts.decisions=counts.decisions+1
+        local mine,missed=recall(id,tick)
         local input={tick=tick,family=family,frame=frame,spells=rows,items=carried,lastDefence=lastDefence[id],
-            plan=plan,memory=memory[id] or {},mind=mindFor(sprite,family),rng=rng,
+            plan=plan,memory=mine,missedAt=missed,mind=mindFor(sprite,family),rng=rng,
             creatures=summoned(rows),orders=orderBook[text(sprite.m_resref:get())],
             teleports=search.teleports(rows),jumped=seeker:jumped(id),kited=walker:kited(id),tables=(sense.tables(g)),
             returning=returning,fight=fight,blocked=walker:blocked(id,tick)}
@@ -19781,7 +19917,7 @@ function M.new(g,options)
         return function() return rng:nextInt(0,999999)/1000000 end
     end
     function api:invalidate()
-        pending,running,judging,memory,stop,resumed={},{},{},{},nil,nil
+        pending,running,judging,memory,missedAt,stop,resumed={},{},{},{},{},nil,nil
         lastDefence,known,stopCasts,strikes={},{},{},{}
         moves,zoneRead,zoneSpells,zoneSpellCount,zoneBroken={},nil,{},0,false
         blockedAt,blockedCount={},0
@@ -21519,7 +21655,9 @@ end
 -- Real CGameSpawning in EEex v1.3.1 stores CAreaFileRandomMonsterSpawningPoint inline at
 -- +0x60: +0xDA wMethod (bit 1=wait-countdown, bit 2=one-shot, bit 4=waiting), +0xE6 wEnabled,
 -- +0xF4 m_countdown. Plain table mocks in unit tests use .bReady / .m_countdown directly.
-local function readSpawn(g, sp)
+-- A one-shot point that waits is spent, unless the engine holds it: a hold sets bits 1 and 4 too.
+-- oneShot: the point spawns once and never again (bit 2), so it has no respawns to pace.
+local function readSpawn(g, sp, held)
     if type(sp) == 'userdata' then
         local toPtr = rawget(g, 'EEex_UDToPtr')
         local r16 = rawget(g, 'EEex_ReadU16')
@@ -21534,7 +21672,7 @@ local function readSpawn(g, sp)
         if not okE or type(wEnabled) ~= 'number' or not okM or type(wMethod) ~= 'number' then
             return {active = false}
         end
-        if wEnabled == 0 or (hasBit(wMethod, 2) and hasBit(wMethod, 4)) then
+        if wEnabled == 0 or (not held and hasBit(wMethod, 2) and hasBit(wMethod, 4)) then
             return {active = false}
         end
         local waiting = hasBit(wMethod, 4)
@@ -21550,6 +21688,7 @@ local function readSpawn(g, sp)
             native = true,
             ptr = ptr,
             wMethod = wMethod,
+            oneShot = hasBit(wMethod, 2),
             waiting = waiting,
             ready = waiting and 0 or 1,
             countdown = rawCd,
@@ -21583,7 +21722,8 @@ local function writeSpawn(g, info, sp, hold, nextCountdown, ready, origMethod)
             pcall(w32, info.ptr + 0xF4, cd)
             return true
         end
-        if type(origMethod) == 'number' or info.waiting then
+        -- Only the engine's own hold is undone: a point the game itself set waiting keeps its countdown.
+        if type(origMethod) == 'number' then
             local method = hasBit(baseMethod, 4) and (baseMethod - 4) or baseMethod
             pcall(w16, info.ptr + 0xDA, method)
         end
@@ -21759,6 +21899,7 @@ function M.new(g, options)
         armed = 0,
         restJumps = 0,
         restRelocated = 0,
+        recovered = 0,
     }
 
     local function engineOn()
@@ -21851,7 +21992,8 @@ function M.new(g, options)
                                 local xy = ix .. '_' .. iy
                                 ordinals[xy] = (ordinals[xy] or 0) + 1
                                 local tag = string.format('BGSE_SP_%d_%d_%d', ix, iy, ordinals[xy])
-                                out[#out + 1] = {id = id, x = ix, y = iy, tag = tag, sp = sp}
+                                local methodTag = string.format('BGSE_SM_%d_%d_%d', ix, iy, ordinals[xy])
+                                out[#out + 1] = {id = id, x = ix, y = iy, tag = tag, methodTag = methodTag, sp = sp}
                             end
                         end
                     end
@@ -21903,6 +22045,30 @@ function M.new(g, options)
                 local ok = pcall(queueFn, cmd, target.sprite)
                 if ok then counts.restRelocated = counts.restRelocated + 1 end
             end
+        end
+    end
+
+    -- A hold's original wMethod, kept in the area's variables (value + 1, 0 = not held) as well as here: the
+    -- area keeps it in the save, so a hold the engine made before the party left the area or the game was
+    -- reloaded is still undone to the point's own bits, and a held one-shot point is not mistaken for spent.
+    local function heldMethod(area, item)
+        local held = heldPoints[item.tag]
+        if held ~= nil then return held end
+        local stored = getAreaVar(g, area, item.methodTag)
+        if stored > 0 then
+            heldPoints[item.tag] = stored - 1
+            prevWaiting[item.tag] = true
+            counts.recovered = counts.recovered + 1
+            return stored - 1
+        end
+        return nil
+    end
+
+    local function setHeld(area, item, method)
+        heldPoints[item.tag] = method
+        local want = type(method) == 'number' and method + 1 or 0
+        if getAreaVar(g, area, item.methodTag) ~= want then
+            setAreaVar(g, area, item.methodTag, want)
         end
     end
 
@@ -22007,15 +22173,15 @@ function M.new(g, options)
 
         if not (respawnsEnabled and activeEngine) then
             for _, item in ipairs(spawns) do
-                local origMethod = heldPoints[item.tag]
+                local origMethod = heldMethod(area, item)
                 if origMethod ~= nil then
-                    local info = readSpawn(g, item.sp)
+                    local info = readSpawn(g, item.sp, true)
                     local nextCd = nil
                     if info.active and info.countdown > respawn.DISABLE_MAX_COUNTDOWN then
                         nextCd = respawn.DISABLE_MAX_COUNTDOWN
                     end
                     writeSpawn(g, info, item.sp, false, nextCd, 1, origMethod)
-                    heldPoints[item.tag] = nil
+                    setHeld(area, item, nil)
                     prevWaiting[item.tag] = false
                     counts.released = counts.released + 1
                 end
@@ -22037,11 +22203,20 @@ function M.new(g, options)
 
         for _, item in ipairs(spawns) do
             local sp = item.sp
-            local info = readSpawn(g, sp)
-            if info.active then
+            local origMethod = heldMethod(area, item)
+            local wasHeld = (origMethod ~= nil)
+            local info = readSpawn(g, sp, wasHeld)
+            if info.active and info.oneShot then
+                -- A one-time point is the game's own single wave (Irenicus's dungeon has nine): it is left as the
+                -- game times it, and a hold from an earlier version is undone.
+                if wasHeld then
+                    writeSpawn(g, info, sp, false, 0, 1, origMethod)
+                    setHeld(area, item, nil)
+                    counts.released = counts.released + 1
+                end
+                prevWaiting[item.tag] = info.waiting
+            elseif info.active then
                 local saved = getAreaVar(g, area, item.tag)
-                local origMethod = heldPoints[item.tag]
-                local wasHeld = (origMethod ~= nil)
                 local nearSpawn = sameArea and hadNewHostileNear(item, newlyAppeared)
                 local nativeEdge = (info.native and not wasHeld and prevWaiting[item.tag] == false and info.waiting == true)
                 local fired = respawn.hasFired(prevCountdowns[item.tag], info.countdown, nearSpawn or nativeEdge)
@@ -22072,12 +22247,12 @@ function M.new(g, options)
                         if res.reason == 'armed' then counts.armed = counts.armed + 1 end
                         counts.held = counts.held + 1
                     end
-                    heldPoints[item.tag] = nextBase
+                    setHeld(area, item, nextBase)
                     prevWaiting[item.tag] = true
                 else
                     writeSpawn(g, info, sp, false, res.nextCountdown, res.ready, origMethod)
                     if wasHeld then counts.released = counts.released + 1 end
-                    heldPoints[item.tag] = nil
+                    setHeld(area, item, nil)
                     prevWaiting[item.tag] = (res.reason == 'released') and false or info.waiting
                 end
 
@@ -22148,6 +22323,7 @@ function M.new(g, options)
                 armed = counts.armed,
                 restJumps = counts.restJumps,
                 restRelocated = counts.restRelocated,
+                recovered = counts.recovered,
             },
         }
     end
@@ -22227,6 +22403,8 @@ factories["adapters.eeex.runtime"]=function(require)
 -- choice attached. Without the director or the choice (either failed to start) the gate still
 -- installs, and SCS runs its rounds as before. The choice follows Baldur.lua's [BGSE] Choice
 -- (on unless 0) and takes the designed encounters' orders (combat-intent/encounters.lua).
+-- A part that fails to start is named with its error in inspect().startupErrors and once in the
+-- log (print), never in the game.
 local hook=require('adapters.eeex.hook')
 local director=require('adapters.eeex.director')
 local choice=require('adapters.eeex.choice')
@@ -22237,19 +22415,28 @@ local encounters=require('combat-intent.encounters')
 local M={}
 function M.install(g,options)
     options=options or {}
+    local startupErrors={}
+    local function start(name,make,...)
+        local ok,value=pcall(make,...)
+        if ok then return value end
+        startupErrors[name]=tostring(value):sub(1,200)
+        local say=rawget(g,'print') or print
+        if type(say)=='function' then pcall(say,'[BGSE] '..name..' did not start: '..startupErrors[name]) end
+        return nil
+    end
     if options.director==nil then
-        local ok,value=pcall(director.new,g,{shouts=hook.ini(g,'Shouts')~=0})
-        if ok then options.director=value end
+        options.director=start('director',director.new,g,{shouts=hook.ini(g,'Shouts')~=0})
     end
     local ambushesOn=hook.ini(g,'Ambushes')~=0
     local respawnsOn=hook.ini(g,'Respawns')~=0
     options.ambushes=ambushesOn
     if options.choice==nil then
-        local ok,value=pcall(choice.new,g,{director=options.director,enabled=hook.ini(g,'Choice')~=0,
-            prebuffs=hook.ini(g,'Prebuffs')~=0,contingencies=hook.ini(g,'Contingencies')~=0,
-            defensiveContingencies=hook.ini(g,'DefensiveContingencies',0)==1,
-            shouts=hook.ini(g,'Shouts')~=0,ambushes=ambushesOn,orders=encounters.orders()})
-        if ok then options.choice=value end
+        options.choice=start('choice',function()
+            return choice.new(g,{director=options.director,enabled=hook.ini(g,'Choice')~=0,
+                prebuffs=hook.ini(g,'Prebuffs')~=0,contingencies=hook.ini(g,'Contingencies')~=0,
+                defensiveContingencies=hook.ini(g,'DefensiveContingencies',0)==1,
+                shouts=hook.ini(g,'Shouts')~=0,ambushes=ambushesOn,orders=encounters.orders()})
+        end)
     end
     local own=options.choice
     if own then
@@ -22263,31 +22450,32 @@ function M.install(g,options)
     local challengeDefault=challengeOn and 1 or 0
     local uiInstance=options.ui
     if uiInstance==nil then
-        local ok,value=pcall(ui.new,g,{playerDefensiveContingencies=hook.ini(g,'PlayerDefensiveContingencies',challengeDefault)==1})
-        if ok then uiInstance=value end
+        uiInstance=start('ui',ui.new,g,
+            {playerDefensiveContingencies=hook.ini(g,'PlayerDefensiveContingencies',challengeDefault)==1})
     end
     local rootRef=nil
     local respawnInstance=options.respawn
     if respawnInstance==nil then
-        local ok,value=pcall(respawn.new,g,{respawns=respawnsOn,ambushes=ambushesOn,
+        respawnInstance=start('respawn',respawn.new,g,{respawns=respawnsOn,ambushes=ambushesOn,
             hookListeners=(options.arena==false),hookDestroyed=true,
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end})
-        if ok then respawnInstance=value end
     end
     local arenaInstance=options.arena
     if arenaInstance==nil then
-        local ok,value=pcall(arena.new,g,{enabled=hook.ini(g,'ArenaLocks',challengeDefault)==1,
-            locks=encounters.arenaLocks(),hookDestroyed=true,
-            isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end,
-            onTick=function() if respawnInstance then respawnInstance:fastStep() end end,
-            onInit=function() if respawnInstance then respawnInstance:invalidate() end end})
-        if ok then arenaInstance=value end
+        arenaInstance=start('arena',function()
+            return arena.new(g,{enabled=hook.ini(g,'ArenaLocks',challengeDefault)==1,
+                locks=encounters.arenaLocks(),hookDestroyed=true,
+                isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end,
+                onTick=function() if respawnInstance then respawnInstance:fastStep() end end,
+                onInit=function() if respawnInstance then respawnInstance:invalidate() end end})
+        end)
     end
     local root=hook.install(g,options)
     rootRef=root
     root.ui=uiInstance
     root.arena=arenaInstance
     root.respawn=respawnInstance
+    root.startupErrors=startupErrors
     function root.setDefensiveContingencies(value,persist)
         if own then own:setDefensiveContingencies(value) end
         if persist then hook.store(g,'DefensiveContingencies',value) end
@@ -22325,6 +22513,9 @@ function M.install(g,options)
     function root.inspect()
         local state=baseInspect()
         state.challengeMode=challengeOn
+        local failed={}
+        for name,err in pairs(startupErrors) do failed[name]=err end
+        state.startupErrors=failed
         if uiInstance then state.ui=uiInstance:inspect() end
         if arenaInstance then state.arena=arenaInstance:inspect() end
         if respawnInstance then state.respawn=respawnInstance:inspect() end

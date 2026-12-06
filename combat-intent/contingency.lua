@@ -109,16 +109,30 @@ end
 
 -- Whether classified spell c is unsuitable to put inside an automated package (sequencer/contingency
 -- builders themselves, conjured slot-locking weapons, berserk/shapechange, or partial/unclassified).
+-- The labels are combat-intent/spells.lua's: a change of shape on the caster is the buff
+-- 'shapechange' (opcode 135), a change into another creature the summons 'transform' (151).
 local function unusableInPackage(c)
     if type(c)~='table' or c.partial or type(c.roles)~='table' then return true end
     if type(c.roles.prepare)=='table' then return true end
     if c.weapons~=nil or c.weapon~=nil or c.touch~=nil then return true end
     local p=c.roles.protection
     local b=c.roles.buff
+    local sm=c.roles.summon
     local pk=type(p)=='table' and p.kinds or nil
     local bk=type(b)=='table' and b.kinds or nil
-    if (pk and (pk.sanctuary or pk.form)) or (bk and (bk.berserk or bk.form)) then return true end
+    local sk=type(sm)=='table' and sm.kinds or nil
+    if pk and pk.sanctuary then return true end
+    if bk and (bk.berserk or bk.shapechange) then return true end
+    if sk and sk.transform then return true end
     return false
+end
+
+-- Whether a protection keeps whole spells out by level, school or secondary type (Globe of
+-- Invulnerability, Spell Immunity, Spell Shield) rather than single effects or projectiles (Death
+-- Ward, Mind Blank, Protection from Normal Missiles).
+local function wardsSpells(p)
+    local by=type(p)=='table' and p.immuneBy or nil
+    return type(by)=='table' and (by.levels~=nil or by.schools~=nil or by.secondaries~=nil)
 end
 
 -- Score a candidate spell for self-defensive Contingency / emergency Chain Contingency.
@@ -129,16 +143,19 @@ local function defensiveScore(c)
     local b=c.roles.buff
     if not p and not b then return 0 end
     local pk=p and p.kinds or {}
-    local bk=b and b.kinds or {}
+    -- The labels are combat-intent/spells.lua's protection kinds: bounce (Spell Turning, opcodes
+    -- 197-200), deflect (Spell Deflection, 201), trap (Spell Trap, 259), immune with immuneBy
+    -- (Globe of Invulnerability 102, Spell Immunity 204, Death Ward and Mind Blank 101), resist
+    -- (Protection from the Elements, 27-31, 84-89), saves and magicResistance (stat bonuses).
     local s=(tonumber(c.level) or 1)*2
     if pk.weapons then s=s+50 end
     if pk.improvedInvisible then s=s+30 end
     if pk.stoneskin then s=s+28 end
-    if pk.turning or pk.trap or pk.deflection or pk.spellShield or pk.screen then s=s+24 end
-    if pk.globe then s=s+18 end
+    if pk.bounce or pk.deflect or pk.trap then s=s+24 end
+    if pk.immune and wardsSpells(p) then s=s+18 end
     if pk.mirror then s=s+15 end
-    if pk.mind or pk.death or pk.elements or pk.magicDamage then s=s+12 end
-    if pk.armor or bk.ac or bk.saves then s=s+8 end
+    if (pk.immune and not wardsSpells(p)) or pk.resist or pk.freeAction or pk.chaosShield then s=s+12 end
+    if pk.armor or pk.armorVsType or pk.saves or pk.magicResistance or pk.blur then s=s+8 end
     return s
 end
 

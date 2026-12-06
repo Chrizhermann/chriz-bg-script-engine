@@ -240,6 +240,10 @@ do
     assert(#prebuff.select({spells={},restSpells={restSkin},difficulty=4,phase='long',orders={prep=false}})==0)
     assert(#prebuff.select({spells={},restSpells={restSkin},difficulty=4,phase='long',orders={noPrepIn={'BG1804'}},area='BG1804'})==0)
     assert(#prebuff.select({spells={},restSpells={restSkin},difficulty=4,phase='long',orders={prepSkip={'SPWI408'}}})==0)
+
+    -- A configuration that switches the rest buffs off (freeRestBuffs=false) is obeyed.
+    assert(#prebuff.select({spells={},restSpells={restSkin},difficulty=4,phase='long',caster={state=0,guard={}},
+        config={freeRestBuffs=false}})==0)
 end
 groups=groups+1
 

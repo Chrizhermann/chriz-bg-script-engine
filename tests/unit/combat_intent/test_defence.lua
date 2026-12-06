@@ -43,7 +43,14 @@ local mirror=spell('TESTMIRR',2,{fx(159,{p1=6,duration=300})})
 local armour=spell('TESTARMR',1,{fx(0,{p1=4,duration=600})})
 local resistance=spell('TESTRESI',5,{fx(166,{p1=50,duration=120})})
 local globe=spell('TESTGLOB',4,{fx(102,{p1=1,duration=120}),fx(102,{p1=2,duration=120}),fx(102,{p1=3,duration=120})})
-local deflection=spell('TESTDEFL',5,{fx(201,{p1=9,p2=6,duration=120})})
+-- Spell Deflection as the game has it (SPWI522): one effect for each power level it covers, 1 to 7.
+local deflectLevels={}
+for level=1,7 do deflectLevels[level]=fx(201,{p1=9,p2=level,duration=120}) end
+local deflection=spell('TESTDEFL',5,deflectLevels)
+-- One effect covers its own power level only (IESDP 201): level 6 keeps out nothing of level 5.
+local deflectSix=spell('TESTDEF6',5,{fx(201,{p1=9,p2=6,duration=120})})
+-- 199 names its power level in parameter 1 (IESDP).
+local bounceThree=spell('TESTBNC3',5,{fx(199,{p1=3,p2=0,duration=120})})
 local improved=spell('TESTIINV',4,{fx(20,{p2=1,duration=60,target=2})},{target=1})
 local free=spell('TESTFREE',4,{fx(101,{p2=109,target=2,duration=1200}),fx(101,{p2=175,target=2,duration=1200}),
     fx(101,{p2=185,target=2,duration=1200}),fx(101,{p2=40,target=2,duration=1200})},{target=1})
@@ -156,6 +163,10 @@ b=defence.blocks(defence.shield(globe.roles),w,3)
 assert(near(b.spell,7.2*0.6+4.8*0.6) and near(b.disable,0.6))
 b=defence.blocks(defence.shield(deflection.roles),w,3)
 assert(near(b.spell,7.2) and b.rate==0 and near(b.personal,1))
+b=defence.blocks(defence.shield(deflectSix.roles),w,3)
+assert(b.spell==0 and b.personal==0)
+local bounced=defence.shield(bounceThree.roles)
+assert(bounced.personal[3]==true and bounced.personal[1]==nil and bounced.personal[2]==nil and bounced.personal[4]==nil)
 b=defence.blocks(defence.shield(free.roles),w,3)
 assert(near(b.disable,0.3) and b.spell==0)
 b=defence.blocks(defence.shield(chaos.roles),w,3)

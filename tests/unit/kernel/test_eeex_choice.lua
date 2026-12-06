@@ -35,11 +35,10 @@ local function sprite(id,x,y,ea,fields)
     s.m_memorizedSpellsPriest=memorized({})
     s.m_memorizedSpellsInnate=memorized(s.innate)
     s.m_equipment={m_selectedWeapon=10,m_selectedWeaponAbility=0,m_items={get=function(_,slot) return s.items[slot] end}}
-    -- A silenced caster's spell buttons are disabled, as the engine does it.
+    -- A silenced caster's spell buttons stay enabled, as the engine leaves them (ACT-02).
     function s:GetQuickButtons(kind)
         local list={}
-        local off=band(self.state,0x1000)~=0 and 1 or 0
-        if kind==2 then for _,r in ipairs(self.buttons) do list[#list+1]={m_count=1,m_bDisabled=off,m_abilityId={m_res=str(r)}} end end
+        if kind==2 then for _,r in ipairs(self.buttons) do list[#list+1]={m_count=1,m_bDisabled=0,m_abilityId={m_res=str(r)}} end end
         if kind==4 then for _,r in ipairs(self.innateButtons) do list[#list+1]={m_count=1,m_bDisabled=0,m_abilityId={m_res=str(r)}} end end
         return list
     end
@@ -389,7 +388,9 @@ assert(claim(broken,'mage','s1',530)==false)
 state=root.inspect()
 assert(state.counts.errors==before and state.choice.counts.errors==1 and state.choice.lastError:find('^book: ')~=nil)
 assert(ch:decide({id=1},nil)==nil)
-assert(claim(m1,'mage','s1',540)==true)
+-- The bolt's miss on 11 (group 4) is older than choice.missTicks by now: m1 forgets it.
+assert(root.inspect().choice.remembered==1)
+assert(claim(m1,'mage','s1',540)==true and root.inspect().choice.remembered==0)
 g.BGSE_Act(m1)
 assert(root.inspect().choice.pending>=1)
 g.listeners.destroyed[1]()
@@ -2531,6 +2532,31 @@ assert(claim33(m33,800)==true)
 assert(last33('clue').clue=='hit' and last33('clue').near==true and last33('clue').lost==10 and seeker33().counts.hunts==2)
 g33.BGSE_Act(m33)
 assert(g33.queued[#g33.queued].text=='MoveToPoint([200.0])' and last33('search').clue=='hit')
+-- The game keeps naming the last hitter until another one hits: when the hit mage loses hit points
+-- again (poison, a zone) after the enemy walked off, that is no new hit, and no clue at its new spot.
+-- An archer shooting on from where it stood, or the enemy back within a weapon's reach, is one.
+do
+    local hits=seeker33().counts.hitClues
+    m33.m_curAction={m_actionID=0}
+    e33.m_pos={x=800,y=0};m33.m_baseStats.m_hitPoints=25
+    assert(claim33(m33,805)==true)
+    assert(seeker33().counts.hitClues==hits and seeker33().counts.oldHitter==1 and last33('clue').tick==800)
+    e33.m_pos={x=220,y=0};m33.m_baseStats.m_hitPoints=20
+    assert(claim33(m33,810)==true)
+    assert(seeker33().counts.hitClues==hits+1 and last33('clue').tick==810 and last33('clue').lost==5)
+    e33.m_pos={x=60,y=0};m33.m_baseStats.m_hitPoints=15
+    assert(claim33(m33,815)==true and seeker33().counts.hitClues==hits+2 and last33('clue').tick==815)
+    e33.m_pos={x=700,y=0};m33.m_baseStats.m_hitPoints=10
+    assert(claim33(m33,820)==true and seeker33().counts.hitClues==hits+2 and seeker33().counts.oldHitter==2)
+    -- The hitter gone to another area (through a door): its spot there is no clue here, however
+    -- close its numbers are.
+    local home33=e33.m_pArea
+    e33.m_pArea={m_resref=str('AR0009'),m_lVertSortBack={}};e33.m_pos={x=60,y=0};m33.m_baseStats.m_hitPoints=8
+    m33.m_curAction={m_actionID=0}
+    assert(claim33(m33,825)==true and seeker33().counts.hitClues==hits+2 and seeker33().counts.oldHitter==2)
+    e33.m_pArea=home33
+    m33.m_curAction={m_actionID=0}
+end
 -- A dead enemy is no clue: with none left the search is over.
 e33.state=0x800
 m33.m_curAction={m_actionID=0}
@@ -4881,9 +4907,10 @@ local before=#w.queued
 w.BGSE_TalkAct(t)
 local lines={}
 for i=before+1,#w.queued do lines[#lines+1]=w.queued[i].text end
-assert(table.concat(lines,'|')=='ReallyForceSpellRES("TESTCOPY",Myself)|RemoveSpellRES("TESTBOLT")|UseItem("TESTHERO",Myself)',
+-- The slot is spent at once, not by a queued RemoveSpellRES (unreliable when queued).
+assert(table.concat(lines,'|')=='ReallyForceSpellRES("TESTCOPY",Myself)|UseItem("TESTHERO",Myself)',
     table.concat(lines,'|'))
-assert(talks()[2].phase=='extras' and c:inspect().counts.talkExtras==3)
+assert(talks()[2].phase=='extras' and c:inspect().counts.talkExtras==2 and t.book[2][1].m_flags==0)
 t.m_queuedActions.m_nCount=3
 w.ticks=306
 assert(w.BGSE_TalkHold(t,'','dw#shdlg')==true)
@@ -4895,6 +4922,15 @@ local u=w.add(sprite(8,0,0,128))
 u.m_queuedActions={m_nCount=0}
 assert(w.BGSE_TalkHold(u,'','dw#shdlg')==true)
 assert(w.BGSE_TalkHold(u,'','dw#shdlg')==false and w.BGSE_TalkExtras(u,'','dw#shdlg')==false)
+-- Silenced, the same creature cannot cast the spell it has ready, so neither its copy: nothing to carry
+-- out, the talk goes after SCS's pass and the slot stays.
+local hush=w.add(sprite(9,0,0,128,{m_resref=str('TEST7')}))
+hush.m_queuedActions={m_nCount=0}
+learn(hush,2,'TESTBOLT',1)
+hush.state=0x1000
+assert(w.BGSE_TalkHold(hush,'','dw#shdlg')==true)
+assert(w.BGSE_TalkHold(hush,'','dw#shdlg')==false and w.BGSE_TalkExtras(hush,'','dw#shdlg')==false)
+assert(hush.book[2][1].m_flags==1)
 -- Below talkFrom's difficulty the creature adds nothing.
 w.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel=3
 c:invalidate()
@@ -5162,7 +5198,7 @@ assert(w.BGSE_Claim(m,'mage','s1')==true)
 local before=#w.queued
 w.BGSE_Act(m)
 assert(c:inspect().counts.fightPrebuffs==1 and c:inspect().counts.marked==0)
-assert(w.queued[before+1].text=='ReallyForceSpellRES("TESTCOPY",Myself)\nRemoveSpellRES("TESTBOLT")\nUseItem("TESTHERO",Myself)',
+assert(w.queued[before+1].text=='ReallyForceSpellRES("TESTCOPY",Myself)\nUseItem("TESTHERO",Myself)',
     w.queued[before+1].text)
 assert(rows[#rows].kind=='prebuff' and rows[#rows].member==1)
 
@@ -5508,7 +5544,8 @@ end
 records.SPWI408=spl('SPWI408',4,{fx(218,{p1=6,duration=43200,target=1})},5,1)
 records.SPWI408.exclusion=0x40
 records.SPPR506=spl('SPPR506',5,{fx(218,{p1=6,duration=43200,target=1})},5,2)
-records.SPPR506.exclusion=0x40000000
+-- Here SPPR506 also excludes evil casters (alignment bit 0x2, as Holy Smite has it).
+records.SPPR506.exclusion=0x40000000+0x2
 records.TESTPTBF={kind='SPL',resref='TESTPTBF',name=0,flags=0,spellType=2,exclusion=0,school=0,secondary=0,
     level=2,casting={},abilities={{form=1,flags=0,location=2,target=4,targetCount=0,range=30,minLevel=1,speed=1,
     projectile=3,effects={fx(130,{target=2,duration=60})}}}}
@@ -5544,7 +5581,21 @@ cleric.pbook={[4]={{m_spellId=str('TESTPTBF'),m_flags=1}}}
 cleric.m_memorizedSpellsPriest=memorized(cleric.pbook)
 cleric.buttons={'TESTPTBF'}
 
+-- A good druid (NG, 0x21) gets SPPR506; an evil one (NE, 0x23) is excluded by the spell's alignment bit.
+local function priestWith(id,y,align)
+    local s=w.add(sprite(id,3000,y,255,{levels={[7]='s1'},stats={[1]=45,[34]=10},
+        m_typeAI={m_EnemyAlly=255,m_Class=11,m_Alignment=align},
+        m_baseStats={m_hitPoints=45,m_generalState=0,m_mageSpecialization=0}}))
+    s.pbook={[4]={{m_spellId=str('TESTPTBF'),m_flags=1}}}
+    s.m_memorizedSpellsPriest=memorized(s.pbook)
+    s.buttons={'TESTPTBF'}
+    return s
+end
+local goodDruid,evilDruid=priestWith(7,100,0x21),priestWith(8,700,0x23)
+
 w.ticks=100
+w.BGSE_Claim(goodDruid,'priest','s1')
+w.BGSE_Claim(evilDruid,'priest','s1')
 w.BGSE_Claim(ench,'mage','s1')
 w.BGSE_Claim(abj,'mage','s1')
 w.BGSE_Claim(lowm,'mage','s1')
@@ -5554,7 +5605,16 @@ local skinIds={}
 for _,a in ipairs(applied) do skinIds[a.res..':'..a.id]=a end
 assert(skinIds['SPWI408:1'] and not skinIds['SPWI408:2'] and not skinIds['SPWI408:3'])
 assert(skinIds['SPPR506:4'] and not skinIds['SPPR506:5'])
+assert(skinIds['SPPR506:7'] and not skinIds['SPPR506:8'])
 assert(ench.book[3][1].m_flags==1 and druid.pbook[4][1].m_flags==1)
+-- The same spell excluding good casters (bit 0x4, as Unholy Blight has it) turns it round: the evil
+-- druid gets it, the good one does not.
+records.SPPR506.exclusion=0x40000000+0x4
+local goodDruid2,evilDruid2=priestWith(9,1300,0x21),priestWith(10,1900,0x23)
+w.BGSE_Claim(goodDruid2,'priest','s1')
+w.BGSE_Claim(evilDruid2,'priest','s1')
+for _,a in ipairs(applied) do skinIds[a.res..':'..a.id]=a end
+assert(skinIds['SPPR506:10'] and not skinIds['SPPR506:9'])
 
 -- Point-target extrasList prebuff (TESTPTBF with target==4) fires via effectID 148 & sourceTarget -1 even
 -- when instantCast point argument is nil, AND populates justPrebuffed.buff!

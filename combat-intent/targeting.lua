@@ -18,9 +18,12 @@ M.STATE={sleeping=0x1,panic=0x4,stunned=0x8,invisible=0x10,helpless=0x20,reallyD
 -- sense.lua).
 M.DISABLED=0x8010002D
 local UNSEEN=M.STATE.invisible+M.STATE.improvedInvisible
--- Actions that cast: Spell, SpellPoint, ForceSpell, ForceSpellPoint, ReallyForceSpell,
--- SpellNoDec, SpellPointNoDec, ReallyForceSpellPoint.
-M.CASTS={[31]=true,[95]=true,[113]=true,[114]=true,[181]=true,[191]=true,[192]=true,[337]=true}
+-- Actions that cast (ACTION.IDS of an EET install): Spell, SpellPoint, ForceSpell,
+-- ForceSpellPoint, ReallyForceSpell, SpellNoDec, SpellPointNoDec, ReallyForceSpellDead,
+-- ForceSpellRange, ForceSpellPointRange, ReallyForceSpellPoint and EEex's SpellObjectOffset,
+-- its NoDec, Force and ReallyForce forms (476-479).
+M.CASTS={[31]=true,[95]=true,[113]=true,[114]=true,[181]=true,[191]=true,[192]=true,[240]=true,
+    [318]=true,[319]=true,[337]=true,[476]=true,[477]=true,[478]=true,[479]=true}
 -- Projectiles built into the engine (no PRO file) that hit one creature: Magic Missile's.
 M.builtinSingle={}
 for n=68,78 do M.builtinSingle[n]=true end

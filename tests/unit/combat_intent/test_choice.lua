@@ -213,6 +213,12 @@ d,reason,options=choice.decide(i)
 assert(d.target==12 and #options==2 and options[2].target==11 and math.abs(options[2].worth-0.42*0.8*0.5)<1e-9)
 i.mind=mind.new({memory=false});i.frame.enemies[1].mr=0
 assert(choice.decide(i).target==11)
+-- A miss is forgotten choice.missTicks after the last one: a Shield or a potion runs out, and a
+-- miss may be a heal in the same moment.
+i.mind=mind.new();i.tick=1000;i.missedAt={['TESTBOLT:11']=1000-choice.missTicks}
+assert(choice.decide(i).target==12)
+i.missedAt['TESTBOLT:11']=1000-choice.missTicks-1
+assert(choice.decide(i).target==11)
 groups=groups+1
 
 -- 11. The engine heals itself (D3a): no round goes to SCS for wounds or silence. A badly hurt

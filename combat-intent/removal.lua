@@ -544,6 +544,16 @@ end
 -- The worth of a removal spell on enemy e once it lands, r rounds before the horizon ends, the
 -- reason when it is none, and the chance it lands. It can be below zero: then the removal frees e
 -- of more than it opens. area: the spell is cast as an area (a dispel's chance, M.belief).
+-- The caster level spell is cast at: its row's casterLevel (adapters/eeex/creature.lua reads the
+-- engine's level for the spell, a fighter/mage's mage level), else the caster's highest level.
+local function castLevel(input,spell)
+    for _,row in ipairs(list(input.spells)) do
+        if type(row)=='table' and (row.spell==spell or (row.resref~=nil and row.resref==spell.resref)) and number(row.casterLevel) then
+            return row.casterLevel
+        end
+    end
+    return input.frame.self.level
+end
 function M.on(input,spell,e,r,area,following)
     local mind=input.mind
     local killBonus=number(mind.killBonus) and mind.killBonus or 0
@@ -562,7 +572,7 @@ function M.on(input,spell,e,r,area,following)
     if kinds.destroy or (kinds.summons and summoned(e)) then return share*land*(targeting.health(e)+killBonus) end
     if r<=0 then return 0,'no-time' end
     local wards=type(e.wards)=='table' and e.wards or {}
-    local chance,purge=M.taken(role,wards,input.frame.self.level,M.belief(input,e,area),reads)
+    local chance,purge=M.taken(role,wards,castLevel(input,spell),M.belief(input,e,area),reads)
     local gone,n,sum=nil,0,0
     for i,p in pairs(chance) do
         if p>0 then gone=gone or {};gone[i]=true;n=n+1;sum=sum+p end
@@ -828,7 +838,7 @@ function M.options(input,rejected,attack)
                     local value=best.worth*through
                     local option={resref=row.resref,kind='removal',worth=value,cost=cost,score=value-cost,hits=best.hits,
                         slack=0,speed=number(spell.speed) and spell.speed or 0,release=spell.release or nil,walk=best.aim.walk}
-                    option.at=M.dispelAt(role,caster.level)
+                    option.at=M.dispelAt(role,number(row.casterLevel) and row.casterLevel or caster.level)
                     if option.at then option.lands=best.lands;option.insight=M.insight(input) end
                     local aim=best.aim
                     if aim.self then option.self=true;option.mode='self-area'

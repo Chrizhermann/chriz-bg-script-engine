@@ -13,12 +13,17 @@ M.buttons={2,4}
 M.slots=39
 -- LEVEL, LEVEL2 and LEVEL3 in STATS.IDS.
 M.levelStats={34,68,69}
+-- STATE_SILENCED in the active state, and the spell file's flag for a spell that may be cast all the
+-- same (0x02000000: Vocalize has it, and many innate abilities).
+M.SILENCED=0x1000
+M.CASTABLE_SILENCED=0x02000000
 
 local function clean(value)
     return (value:match('^[^%z]*'):gsub('[a-z]',function(c) return string.char(c:byte()-32) end))
 end
 
--- Spells the engine would let the creature cast now (a silenced caster's buttons are disabled).
+-- Spells the engine offers on the creature's buttons now. A silenced caster's buttons stay enabled
+-- (ACT-02: the flag stayed false while silence held); read() takes silence from the active state.
 local function usable(g,sprite)
     local found={}
     for _,kind in ipairs(M.buttons) do
@@ -85,10 +90,22 @@ local function read(g,sprite,resources)
         level=level,spells=memorized(g,sprite),items=items(g,equipment),
         selectedWeapon=equipment.m_selectedWeapon,selectedAbility=equipment.m_selectedWeaponAbility}
     local found=usable(g,sprite)
+    -- A silenced caster's wizard or priest spell starts and ends at once, spending nothing and
+    -- doing nothing (ACT-02), unless its file lets it be cast when silenced. Innate abilities stay.
+    local silenced=false
+    if type(g.EEex_Sprite_GetState)=='function' then
+        local ok,state=pcall(g.EEex_Sprite_GetState,sprite)
+        silenced=ok and type(state)=='number' and math.floor(state/M.SILENCED)%2==1
+    end
     for _,row in ipairs(snapshot.spells) do
         row.usable=found[row.resref]==true
+        local spell=resources and resources.get('SPL',row.resref)
+        if silenced and row.usable and row.list~='innate' then
+            local flags=type(spell)=='table' and spell.flags or 0
+            row.usable=math.floor(flags/M.CASTABLE_SILENCED)%2==1
+        end
         -- The engine's level check reads the spell file, so ask only for spells the game has.
-        if resources and resources.get('SPL',row.resref) then
+        if spell then
             local ok,value=pcall(g.EEex_Sprite_GetCasterLevelForSpell,sprite,row.resref,false)
             if ok and type(value)=='number' then row.casterLevel=value end
         end

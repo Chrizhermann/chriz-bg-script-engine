@@ -654,7 +654,7 @@ function M.new(g,options)
     local singles,singleCount={},0
     -- profiles: each summoned creature as a fighter, by resref (false when it cannot be read).
     local profiles,profileCount={},0
-    local pending,running,judging,memory={},{},{},{}
+    local pending,running,judging,memory,missedAt={},{},{},{},{}
     -- lastDefence: the tick each creature last started a defence; known: the creatures that
     -- asked the engine (hooked mages and priests); stopCasts: what the holder of the running
     -- Time Stop started in it.
@@ -1129,6 +1129,27 @@ function M.new(g,options)
 
     -- Whether a creature carries an effect of cast a's spell. An effect a spell lands through a
     -- sub-spell or an EFF file names that as its source (the classifier's sources).
+    -- What a caster remembers of its casts on a target (key: resref:target): a hit forgets the
+    -- misses, a miss counts one more and when it came (missedAt). Returns the misses.
+    local function note(caster,key,hit,tick)
+        local mine=memory[caster] or {}
+        memory[caster]=mine
+        local at=missedAt[caster] or {}
+        missedAt[caster]=at
+        if hit then mine[key]=nil;at[key]=nil
+        else mine[key]=(mine[key] or 0)+1;at[key]=tick end
+        return mine[key]
+    end
+    -- What id still remembers at tick: misses older than choice.missTicks are forgotten.
+    local function recall(id,tick)
+        local mine,at=memory[id],missedAt[id]
+        if not mine then return {},{} end
+        at=at or {}
+        for key in pairs(mine) do
+            if type(at[key])=='number' and tick-at[key]>choice.missTicks then mine[key]=nil;at[key]=nil end
+        end
+        return mine,at
+    end
     local function carries(target,a)
         local names=type(a.sources)=='table' and a.sources or {[a.resref]=true}
         local hit=false
@@ -1268,11 +1289,9 @@ function M.new(g,options)
         end
         if not hit then hit=carries(target,a) end
         local key=a.resref..':'..a.target
-        local mine=memory[a.caster] or {}
-        memory[a.caster]=mine
-        if hit then counts.hits=counts.hits+1;mine[key]=nil
-        else counts.misses=counts.misses+1;mine[key]=(mine[key] or 0)+1 end
-        record({kind='outcome',tick=a.ended,member=a.caster,spell=a.resref,target=a.target,hit=hit,misses=mine[key]})
+        if hit then counts.hits=counts.hits+1 else counts.misses=counts.misses+1 end
+        local misses=note(a.caster,key,hit,a.ended)
+        record({kind='outcome',tick=a.ended,member=a.caster,spell=a.resref,target=a.target,hit=hit,misses=misses})
     end
     -- A strike whose charge is gone: whether its target lost hit points, became disabled or
     -- carries an effect of the strike. The touch spell it came from (when known) remembers it.
@@ -1289,12 +1308,7 @@ function M.new(g,options)
             if not hit then hit=carries(target,{resref=s.item,sources=s.sources}) end
         end
         if hit then counts.strikeHits=counts.strikeHits+1 else counts.strikeMisses=counts.strikeMisses+1 end
-        if s.spell then
-            local key=s.spell..':'..s.target
-            local mine=memory[s.caster] or {}
-            memory[s.caster]=mine
-            if hit then mine[key]=nil else mine[key]=(mine[key] or 0)+1 end
-        end
+        if s.spell then note(s.caster,s.spell..':'..s.target,hit,tick) end
         record({kind='strike',tick=tick,member=s.caster,item=s.item,spell=s.spell,target=s.target,hit=hit,started=s.tick})
     end
     -- A weapon attack that is over: whether its target lost hit points meanwhile (from any hand), and
@@ -2086,13 +2100,20 @@ function M.new(g,options)
         end
         return false
     end
+    -- Casts castResref at once through opcode 146/148 and spends one memorized spendResref first.
+    -- Returns whether it cast and whether the slot was spent (a cast that failed after the spend
+    -- must not be paid for twice).
     local function instantCast(sprite,castResref,spendResref,point)
         local apply=rawget(g,'EEex_GameObject_ApplyEffect')
-        if type(apply)~='function' then return false end
+        if type(apply)~='function' then return false,false end
         local castUpper=castResref:upper()
         local splRec=reader.get('SPL',castUpper)
-        if not splRec then return false end
-        if spendResref and spendResref~='' and not spendSlot(sprite,spendResref) then return false end
+        if not splRec then return false,false end
+        local spent=false
+        if spendResref and spendResref~='' then
+            if not spendSlot(sprite,spendResref) then return false,false end
+            spent=true
+        end
         local firstAb=type(splRec.abilities)=='table' and splRec.abilities[1]
         local usePoint=point~=nil or (type(firstAb)=='table' and firstAb.target==4)
         local px=point and point.x or sprite.m_pos.x
@@ -2113,7 +2134,7 @@ function M.new(g,options)
             noSave=1,
             immediateResolve=1,
         })
-        return ok
+        return ok,spent
     end
     local function nativePrebuffs()
         return prebuffsOn and type(rawget(g,'EEex_GameObject_ApplyEffect'))=='function'
@@ -2273,16 +2294,21 @@ function M.new(g,options)
                 local sp=e.spend:upper()
                 local cu=e.cast:upper()
                 for _,row in ipairs(type(rows)=='table' and rows or {}) do
-                    if row.resref==sp and type(row.ready)=='number' and row.ready>(used[sp] or 0) then
+                    -- A spell the creature cannot cast now (silenced) is not cast for it either.
+                    if row.resref==sp and row.usable~=false and type(row.ready)=='number' and row.ready>(used[sp] or 0) then
                         used[sp]=(used[sp] or 0)+1
-                        if runInstant and instantCast(sprite,cu,sp,nil) then
+                        local cast,spent=false,false
+                        if runInstant then cast,spent=instantCast(sprite,cu,sp,nil) end
+                        if cast then
                             fired[#fired+1]=cu
                             recordJustPrebuffed(sprite.m_id,now() or 0,{{resref=cu,span=120,
                                 protection=row.spell and row.spell.roles and row.spell.roles.protection or nil,
                                 buff=row.spell and row.spell.roles and row.spell.roles.buff or nil}})
-                        else
+                        elseif not runInstant or spent or spendSlot(sprite,sp) then
+                            -- The slot is spent here, not by a queued RemoveSpellRES, which is not
+                            -- reliable (bg-modding eeex-actions.md): the cast would come for free.
+                            -- A preview (runInstant false) only says what would be cast.
                             out[#out+1]=('ReallyForceSpellRES("%s",Myself)'):format(cu)
-                            out[#out+1]=('RemoveSpellRES("%s")'):format(sp)
                         end
                         break
                     end
@@ -2321,6 +2347,18 @@ function M.new(g,options)
             end
             if hasBit(excl,0x40000000) and CLERIC_EXCL[cls] then return false end
             if hasBit(excl,0x80000000) and DRUID_EXCL[cls] then return false end
+            -- Alignment exclusions, bits 0-5: chaotic, evil, good, neutral (good-evil), lawful, neutral
+            -- (law-chaos), as Holy Smite (evil), Unholy Blight (good) and Fiendish Warding (good, neutral)
+            -- carry them. ALIGNMEN.IDS: law-chaos in the high digit, good-evil in the low one (1, 2, 3).
+            local okA,av=pcall(function() return sprite.m_typeAI and sprite.m_typeAI.m_Alignment end)
+            local align=okA and type(av)=='number' and av or 0
+            if align>0 then
+                local ethics,morals=math.floor(align/16),align%16
+                for flag,bad in pairs({[0x1]=ethics==3,[0x2]=morals==3,[0x4]=morals==1,[0x8]=morals==2,
+                        [0x10]=ethics==1,[0x20]=ethics==2}) do
+                    if bad and hasBit(excl,flag) then return false end
+                end
+            end
             return true
         end
         local maxByList={}
@@ -2865,8 +2903,9 @@ function M.new(g,options)
         local plan=director and director:plan(id,tick) or {}
         local fight=situate(sprite,frame,rows,tick,returning,plan)
         counts.decisions=counts.decisions+1
+        local mine,missed=recall(id,tick)
         local input={tick=tick,family=family,frame=frame,spells=rows,items=carried,lastDefence=lastDefence[id],
-            plan=plan,memory=memory[id] or {},mind=mindFor(sprite,family),rng=rng,
+            plan=plan,memory=mine,missedAt=missed,mind=mindFor(sprite,family),rng=rng,
             creatures=summoned(rows),orders=orderBook[text(sprite.m_resref:get())],
             teleports=search.teleports(rows),jumped=seeker:jumped(id),kited=walker:kited(id),tables=(sense.tables(g)),
             returning=returning,fight=fight,blocked=walker:blocked(id,tick)}
@@ -3618,7 +3657,7 @@ function M.new(g,options)
         return function() return rng:nextInt(0,999999)/1000000 end
     end
     function api:invalidate()
-        pending,running,judging,memory,stop,resumed={},{},{},{},nil,nil
+        pending,running,judging,memory,missedAt,stop,resumed={},{},{},{},{},nil,nil
         lastDefence,known,stopCasts,strikes={},{},{},{}
         moves,zoneRead,zoneSpells,zoneSpellCount,zoneBroken={},nil,{},0,false
         blockedAt,blockedCount={},0

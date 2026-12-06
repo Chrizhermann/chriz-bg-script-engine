@@ -65,6 +65,12 @@ M.modalTicks=8
 M.aimTicks=150
 -- An enemy farther than twice the sight range cannot just have hit the creature: an old name.
 M.hitRange=896
+-- The game names the last enemy to hit a creature until another one hits it, so poison, a zone or a
+-- bleeding wound name the old hitter again. The same enemy hit once more only if it could from where
+-- it stands: within hitDrift of the spot of its last hit (an archer shooting on), or within strikeRange
+-- of the creature (a weapon's reach, 64, with room for both bodies).
+M.hitDrift=48
+M.strikeRange=160
 -- STATS.IDS DETECTILLUSIONS; the modal state of the Find Traps mode (MODAL.IDS DETECTTRAPS), in which
 -- a rogue's Detect Illusion works; and of the stealth mode (MODAL.IDS STEALTH): a rogue hiding in
 -- shadows keeps its hide (combat-intent/stealth.lua), as the game has one mode at a time.
@@ -102,7 +108,7 @@ function M.new(g,options)
     local states,stateCount={},0
     local counts={hunts=0,walks=0,looks=0,returns=0,gaveUp=0,detects=0,modals=0,teleports=0,hitClues=0,guards=0,
         stuck=0,guardFailures=0,awaits=0,guardWalks=0,readyFailures=0,doors=0,doorsOpened=0,doorsShut=0,
-        doorFailures=0,unlocks=0,blocked=0,calls=0,callFailures=0,reaims=0}
+        doorFailures=0,unlocks=0,blocked=0,calls=0,callFailures=0,reaims=0,oldHitter=0}
     local seeker={}
     local doorError
     -- The area's doors, read once a tick for each area.
@@ -281,15 +287,36 @@ function M.new(g,options)
     -- A hit from an enemy the creature does not see (it sees none): its hit points dropped since it
     -- was last looked at, and the game names that enemy as the last to hit it. The clue is where the
     -- enemy stands, near when the creature sees the spot.
+    local function hitter(sprite)
+        local ok,id=pcall(function() return sprite.m_lHitter.m_Instance end)
+        if not ok or type(id)~='number' or id<=0 then return nil end
+        local object=g.EEex_GameObject_Get(id)
+        if not object or not g.EEex_GameObject_IsSprite(object,false) then return nil end
+        return id,object
+    end
+    -- Where the last named hitter stood when it was taken as one (s.struck), from the creature's first
+    -- look on: a name the game kept from before is no new hit.
+    local function remember(s,sprite)
+        local id,object=hitter(sprite)
+        s.struck=id and {id=id,x=object.m_pos.x,y=object.m_pos.y} or nil
+    end
     local function hit(s,sprite,frame,tick,lost)
-        local ok,hitter=pcall(function() return sprite.m_lHitter.m_Instance end)
-        if not ok or type(hitter)~='number' or hitter<=0 then return end
-        local object=g.EEex_GameObject_Get(hitter)
-        if not object or not g.EEex_GameObject_IsSprite(object,false) then return end
+        local id,object=hitter(sprite)
+        if not id then return end
         local side=sense.side(object.m_typeAI.m_EnemyAlly)
         if side==nil or side==sense.side(frame.self.ea) then return end
+        local okArea,area=pcall(function() return (object.m_pArea.m_resref:get():match('^[^%z]*'):upper()) end)
+        if okArea and type(frame.area)=='string' and frame.area~='' and area~=frame.area then return end
         local at={x=object.m_pos.x,y=object.m_pos.y}
         if targeting.distance(frame.self,at)>M.hitRange then return end
+        local before=s.struck
+        if before and before.id==id and targeting.distance(before,at)>M.hitDrift
+                and targeting.distance(frame.self,at)>M.strikeRange then
+            counts.oldHitter=counts.oldHitter+1
+            return
+        end
+        s.struck={id=id,x=at.x,y=at.y}
+        local hitter=id
         local near=sense.sees(g,sprite,at.x,at.y)
         s.hits[hitter]={kind='hit',id=hitter,x=at.x,y=at.y,tick=tick,near=near}
         counts.hitClues=counts.hitClues+1
@@ -418,6 +445,8 @@ function M.new(g,options)
         if type(s.hp)=='number' and type(self.hp)=='number' and self.hp<s.hp then
             s.fought=tick
             hit(s,sprite,frame,tick,s.hp-self.hp)
+        elseif s.hp==nil then
+            remember(s,sprite)
         end
         s.hp=self.hp
         local patience=search.patience({mind=m,frame=frame})
