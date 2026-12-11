@@ -233,6 +233,7 @@ local prebuff=require('combat-intent.prebuff')
 local contingency=require('combat-intent.contingency')
 local rngs=require('kernel.rng')
 local M={}
+M.firstcontact=require('combat-intent.firstcontact')
 -- Every family a hook asks for (kernel/hook.lua): the ones api:setFamilies takes. The engine takes
 -- the rounds of all of them (F1e, 2026-10-26: fighters and monsters as well as mages and priests).
 local FAMILIES={}
@@ -697,14 +698,20 @@ function M.new(g,options)
     local companions,companionCount={},0
     -- Shared opener / native preparation state table (kept in one table so decide stays within Lua 5.1's 60-upvalue limit).
     local opener={done={},doneCount=0,longDone={},longCount=0,shortDone={},shortCount=0,
-        loadouts={},loadoutCount=0,ctgFired={},chainFired={},seqSpent={},nativeAura={}}
+        loadouts={},loadoutCount=0,ctgFired={},chainFired={},seqSpent={},nativeAura={},
+        firstContactSealed={}}
+    function opener.sealFirstContact(sprite,id)
+        opener.firstContactSealed[id]=true
+        local setInt=rawget(g,'EEex_Sprite_SetLocalInt')
+        if sprite and type(setInt)=='function' then pcall(setInt,sprite,'BGSE_FC',1) end
+    end
     local counts={companions=0,fightPrebuffs=0,longPrebuffs=0,nativePrebuffs=0,contingencies=0,chains=0,nativeSequencers=0,openerSteps=0,talkHolds=0,talkExtras=0,preps=0,prepHolds=0,kept=0,cut=0,waits=0,marked=0,escapes=0,escaped=0,unescaped=0,zoneFailures=0,stayed=0,left=0,pains=0,witFailures=0,decisions=0,claims=0,declines=0,performed=0,skipped=0,started=0,lost=0,interrupted=0,
         hits=0,misses=0,errors=0,holds=0,frozen=0,marks=0,markFailures=0,defences=0,guarded=0,unguarded=0,
         guardFailures=0,openers=0,touches=0,strikes=0,strikeHits=0,strikeMisses=0,arms=0,attacks=0,attackHits=0,stuck=0,
         weaponFailures=0,releases=0,heals=0,cures=0,potions=0,cared=0,uncared=0,summons=0,conjured=0,
         unconjured=0,removals=0,stripped=0,unstripped=0,wardFailures=0,revealed=0,unrevealed=0,landed=0,unlanded=0,
         jumps=0,debuffs=0,switches=0,kites=0,kited=0,flanks=0,flanked=0,replaced=0,positions=0,positioned=0,readies=0,
-        fightFailures=0,blocked=0,detours=0}
+        firstContacts=0,fightFailures=0,blocked=0,detours=0}
     local reasons={}
     local log,nextRow,size={},1,0
     local root,sink,lastError,markError,guardError,weaponError,wardError,zoneError,witError,tableError,fightError
@@ -2026,7 +2033,12 @@ function M.new(g,options)
             return {own=true,response='Hide()',kind='hide',skill=h.skill,wit=h.wit,tactical=h.tactical,ordered=h.ordered}
         end
         local raw=zoneList(sprite,tick)
-        local d,why=seeker:decide(sprite,frame,tick,family,m,rows,carried,function(p) return inZone(raw,p.x,p.y) end,own)
+        local zList=#raw>0 and zonesFor(frame,raw) or {}
+        if #zList>0 then ready(sprite,frame,zList);rage(sprite,frame.self) end
+        local zInput=#zList>0 and {tick=tick,family=family,frame=frame,zones=zList,mind=m} or nil
+        local function pointBlocked(p) return zInput~=nil and zones.blocksPoint(zInput,p) end
+        local function walkBlocked(p) return zInput~=nil and zones.blocksWalk(zInput,p) end
+        local d,why=seeker:decide(sprite,frame,tick,family,m,rows,carried,pointBlocked,own,walkBlocked)
         if not d then return decline(why=='given-up' and 'given-up' or 'no-enemy') end
         if director then director:release(id,tick) end
         if d.kind=='look' then return still() end
@@ -2610,7 +2622,7 @@ function M.new(g,options)
             spells=fired,target=enemySprite and enemySprite.m_id or nil,instant=true})
         return true
     end
-    function opener.checkContingencies(sprite,id,family,tick)
+    function opener.checkContingencies(sprite,id,family,tick,threatened)
         if not nativeContingencies() then return false end
         if opener.ctgFired[id] and opener.chainFired[id] then return false end
         local resref=text(sprite.m_resref:get())
@@ -2618,9 +2630,11 @@ function M.new(g,options)
         local loadout=opener.ensureLoadout(sprite,id,orderBook[resref],area)
         if not loadout or (not loadout.contingency and not loadout.chain) then return false end
         local frame=sense.frame(g,sprite,tick,false,readings)
-        -- Guardrail #1: strictly require alive (HP > 0) and evil side with perceived enemies; a one-shot
-        -- blow to 0 HP never triggers a threshold contingency!
-        if not frame or sense.side(frame.self.ea)~='evil' or not targeting.alive(frame.self) or #frame.enemies==0 then
+        -- Guardrail #1: strictly require alive (HP > 0) and evil side with perceived enemies (or
+        -- off-screen first-contact threat for self-only contingencies); a one-shot blow to 0 HP
+        -- never triggers a threshold contingency!
+        if not frame or sense.side(frame.self.ea)~='evil' or not targeting.alive(frame.self) or
+            (#frame.enemies==0 and threatened~=true) then
             return false
         end
         local cs=casterState(sprite,tick)
@@ -2635,8 +2649,8 @@ function M.new(g,options)
             local d=targeting.distance(frame.self,e)
             if d<nearDist then nearDist=d end
         end
-        local state={alive=true,enemiesSeen=#frame.enemies,hpPct=hpPct,nearestEnemyDist=nearDist,
-            skins=skins,weaponWard=weaponWard}
+        local state={alive=true,enemiesSeen=#frame.enemies>0 and #frame.enemies or 1,hpPct=hpPct,
+            nearestEnemyDist=nearDist,skins=skins,weaponWard=weaponWard}
         local anyFired=false
         if loadout.chain and not opener.chainFired[id] and g.EEex_Sprite_GetLocalInt(sprite,'chaincontingencyfired')==0 then
             if contingency.shouldTrigger(loadout.chain,state,contingencyConfig) then
@@ -2645,7 +2659,7 @@ function M.new(g,options)
                     if sub.delivery=='enemy' then needsEnemy=true;break end
                 end
                 local enemySprite=needsEnemy and pickContingencyEnemy(frame,id,tick) or nil
-                if not needsEnemy or enemySprite then
+                if (#frame.enemies>0 and not needsEnemy) or (not needsEnemy and threatened==true) or (#frame.enemies>0 and enemySprite) then
                     opener.chainFired[id]=true
                     g.EEex_Sprite_SetLocalInt(sprite,'chaincontingencyfired',1)
                     if fireContingencyEntry(sprite,id,family,resref,loadout.chain,enemySprite,tick) then
@@ -2664,7 +2678,7 @@ function M.new(g,options)
             if contingency.shouldTrigger(loadout.contingency,state,contingencyConfig) then
                 local needsEnemy=loadout.contingency.spells[1] and loadout.contingency.spells[1].delivery=='enemy'
                 local enemySprite=needsEnemy and pickContingencyEnemy(frame,id,tick) or nil
-                if not needsEnemy or enemySprite then
+                if (#frame.enemies>0 and not needsEnemy) or (not needsEnemy and threatened==true) or (#frame.enemies>0 and enemySprite) then
                     opener.ctgFired[id]=true
                     g.EEex_Sprite_SetLocalInt(sprite,'ContingencyFired',1)
                     if fireContingencyEntry(sprite,id,family,resref,loadout.contingency,enemySprite,tick) then
@@ -2847,6 +2861,7 @@ function M.new(g,options)
                 return seek(sprite,frame,id,tick,family,rows,carried,mindFor(sprite,family))
             end
         else
+            opener.sealFirstContact(sprite,id)
             seeker:fight(sprite,frame,tick,orderBook[text(sprite.m_resref:get())])
             hider:fight(id)
             local pb=opener.fightPrebuff(sprite,frame,id,family,orderBook[text(sprite.m_resref:get())],tick)
@@ -3451,6 +3466,7 @@ function M.new(g,options)
             end
             local resref=text(sprite.m_resref:get())
             if event=='start' then
+                opener.sealFirstContact(sprite,id)
                 local own=orderBook[resref]
                 state.prior=g.EEex_Sprite_GetLocalInt(sprite,M.offscreen)
                 local preview=type(own)=='table' and extrasList(sprite,own.talkPrep,own.talkFrom,false) or {}
@@ -3542,6 +3558,104 @@ function M.new(g,options)
         if ok then return result==true end
         zoneFailed('zone-guard',result)
         return false
+    end
+    function api:hasFirstContactSeal(sprite,id)
+        if opener.firstContactSealed[id]==true or seeker:hasFought(id) then return true end
+        local getInt=sprite and rawget(g,'EEex_Sprite_GetLocalInt')
+        if type(getInt)=='function' then
+            local ok,val=pcall(getInt,sprite,'BGSE_FC')
+            if ok and type(val)=='number' and val>=1 then
+                opener.firstContactSealed[id]=true
+                return true
+            end
+        end
+        return false
+    end
+    function api:cancelTalkWait(id,tick)
+        local had=talks[id]
+        if type(had)~='table' then
+            if talkCount>=M.cacheLimit then talks,talkCount={},0 end
+            talkCount=talkCount+1
+        end
+        talks[id]={phase='done',since=type(tick)=='number' and tick or 0,passes=1}
+    end
+    function api:firstContactWake(sprite,family,wake,tick)
+        if not sprite or type(wake)~='table' then return false end
+        local id=sprite.m_id
+        if type(id)~='number' then return false end
+        opener.sealFirstContact(sprite,id)
+        if wake.turnHostile then api:cancelTalkWait(id,tick) end
+        if wake.clue then seeker:alertClue(id,wake.clue,tick) end
+        waits[id]=nil
+        seeker:stop(id,tick,'ambush')
+        hider:stop(id)
+        local resref=text(sprite.m_resref:get())
+        local area=sprite.m_pArea and text(sprite.m_pArea.m_resref:get()) or nil
+        local okFrame,frame=pcall(sense.frame,g,sprite,tick,false,readings)
+        if not okFrame or type(frame)~='table' then
+            frame={area=area,self={id=id,x=sprite.m_pos.x,y=sprite.m_pos.y},enemies={},allies={}}
+        end
+        local m=mindFor(sprite,family)
+        local casting=sprite.m_curAction and targeting.CASTS[sprite.m_curAction.m_actionID]==true or false
+        local innates,carried={},{}
+        local okBook,rows,itemsList=pcall(book,sprite)
+        if okBook and type(rows)=='table' then
+            for _,r in ipairs(rows) do
+                if type(r)=='table' and r.list=='innate' and (r.ready or 0)>0 then
+                    innates[#innates+1]=r
+                end
+            end
+            for _,it in ipairs(type(itemsList)=='table' and itemsList or {}) do
+                local uses=type(it.abilities)=='table' and it.abilities[1] and it.abilities[1].uses
+                carried[#carried+1]={resref=it.resref,uses=uses}
+            end
+        end
+        local reflex=M.firstcontact.defensiveReflex({x=sprite.m_pos.x,y=sprite.m_pos.y,wit=m.wit,family=family,
+            casting=casting},carried,innates,wake.blast)
+        local prebuffed,queuedAction,queuedStep=false,nil,nil
+        if reflex.prebuff then
+            local pb=opener.fightPrebuff(sprite,frame,id,family,orderBook[resref],tick)
+            if pb and pb.queued then
+                for _,line in ipairs(pb.queued) do
+                    if type(g.EEex_Action_QueueResponseStringOnAIBase)=='function' then
+                        pcall(g.EEex_Action_QueueResponseStringOnAIBase,line,sprite)
+                    end
+                end
+                prebuffed=true
+            elseif pb and pb.instant then
+                prebuffed=true
+            end
+            if not frozen(id) and opener.checkContingencies(sprite,id,family,tick,true) then
+                prebuffed=true
+            end
+        end
+        local actionId=sprite.m_curAction and sprite.m_curAction.m_actionID or 0
+        if actionId==0 and type(g.EEex_Action_QueueResponseStringOnAIBase)=='function' then
+            if reflex.action then
+                local line
+                if reflex.action.kind=='innate' then
+                    line=('SpellRES("%s",Myself)'):format(reflex.action.resref)
+                elseif reflex.action.kind=='potion' then
+                    line=('UseItem("%s",Myself)'):format(reflex.action.resref)
+                end
+                if line then
+                    pcall(g.EEex_Action_QueueResponseStringOnAIBase,line,sprite)
+                    queuedAction=reflex.action.resref
+                end
+            elseif reflex.step then
+                local pt=walkable(sprite,{kind='escape',point=reflex.step,zones=wake.blast and {wake.blast} or {}})
+                    or reflex.step
+                if pt and whole(pt.x) and whole(pt.y) then
+                    local line=('MoveToPoint([%d.%d])'):format(pt.x,pt.y)
+                    pcall(g.EEex_Action_QueueResponseStringOnAIBase,line,sprite)
+                    queuedStep=pt
+                end
+            end
+        end
+        counts.firstContacts=counts.firstContacts+1
+        record({kind='first-contact',tick=tick,member=id,resref=resref,family=family,reason=wake.reason,
+            hostile=wake.turnHostile or nil,wit=m.wit,prebuff=prebuffed or nil,action=queuedAction,step=queuedStep})
+        return true
     end
     function api:attach(r) root=r end
     function api:setSink(fn) assert(fn==nil or type(fn)=='function');sink=fn end
@@ -3635,6 +3749,7 @@ function M.new(g,options)
         opener.shortDone,opener.shortCount={},0
         opener.loadouts,opener.loadoutCount={},0
         opener.ctgFired,opener.chainFired,opener.seqSpent,opener.nativeAura={},{},{},{}
+        opener.firstContactSealed={}
         justPrebuffed={}
         companions,companionCount={},0
         outside,outsideCount={},0

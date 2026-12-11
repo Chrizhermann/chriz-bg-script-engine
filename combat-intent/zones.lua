@@ -510,4 +510,33 @@ function M.adjust(input,o,enemyAt)
     o.score=o.worth-(number(o.cost) and o.cost or 0)
     return o
 end
+
+-- Whether point q lies inside any zone that hurts f (used for search teleports and zone ends).
+-- Dull or raging creatures ignore zones.
+function M.blocksPoint(input,q)
+    if not M.active(input) or type(q)~='table' or not number(q.x) or not number(q.y) then return false end
+    local f=input.frame.self
+    if wit(input)=='dull' or M.raging(f) then return false end
+    for _,h in ipairs(hurting(input,f)) do
+        if M.inside(h.zone,q) then return true end
+    end
+    return false
+end
+
+-- Whether walking in a straight line from f's position to q crosses any zone that hurts f
+-- (excluding zones f already stands inside, which M.escape handles). Dull or raging creatures
+-- ignore zones; immune creatures have no hurting zones and walk right through.
+function M.blocksWalk(input,q)
+    if not M.active(input) or type(q)~='table' or not number(q.x) or not number(q.y) then return false end
+    local f=input.frame.self
+    if not number(f.x) or not number(f.y) or wit(input)=='dull' or M.raging(f) then return false end
+    local hurts=hurting(input,f)
+    if #hurts==0 then return false end
+    local speed=speedOf(f)
+    local t=M.ROUND+targeting.distance(f,q)/speed
+    for _,h in ipairs(hurts) do
+        if not M.inside(h.zone,f) and #spans(h.zone,f,q,speed,t)>0 then return true end
+    end
+    return false
+end
 return M

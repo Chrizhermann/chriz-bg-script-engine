@@ -8,6 +8,7 @@ local choice=require('adapters.eeex.choice')
 local ui=require('adapters.eeex.ui')
 local arena=require('adapters.eeex.arena')
 local respawn=require('adapters.eeex.respawn')
+local firstcontact=require('adapters.eeex.firstcontact')
 local encounters=require('combat-intent.encounters')
 local M={}
 function M.install(g,options)
@@ -49,12 +50,22 @@ function M.install(g,options)
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end})
         if ok then respawnInstance=value end
     end
+    local firstContactInstance=options.firstContact
+    if firstContactInstance==nil then
+        local ok,value=pcall(firstcontact.new,g,{enabled=hook.ini(g,'FirstContact')~=0,
+            choice=own,getRoot=function() return rootRef end})
+        if ok then firstContactInstance=value end
+    end
+    options.firstContact=firstContactInstance
     local arenaInstance=options.arena
     if arenaInstance==nil then
         local ok,value=pcall(arena.new,g,{enabled=hook.ini(g,'ArenaLocks',challengeDefault)==1,
             locks=encounters.arenaLocks(),hookDestroyed=true,
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end,
-            onTick=function() if respawnInstance then respawnInstance:fastStep() end end,
+            onTick=function()
+                if respawnInstance then respawnInstance:fastStep() end
+                if firstContactInstance then firstContactInstance:fastStep() end
+            end,
             onInit=function() if respawnInstance then respawnInstance:invalidate() end end})
         if ok then arenaInstance=value end
     end
@@ -63,6 +74,7 @@ function M.install(g,options)
     root.ui=uiInstance
     root.arena=arenaInstance
     root.respawn=respawnInstance
+    root.firstContact=firstContactInstance
     function root.setDefensiveContingencies(value,persist)
         if own then own:setDefensiveContingencies(value) end
         if persist then hook.store(g,'DefensiveContingencies',value) end
@@ -78,6 +90,10 @@ function M.install(g,options)
     function root.setRespawns(value,persist)
         if respawnInstance then respawnInstance:setRespawnsEnabled(value) end
         if persist then hook.store(g,'Respawns',value) end
+    end
+    function root.setFirstContact(value,persist)
+        if firstContactInstance then firstContactInstance:setEnabled(value) end
+        if persist then hook.store(g,'FirstContact',value) end
     end
     local baseSetAmbushes=root.setAmbushes
     function root.setAmbushes(value,persist)
@@ -103,6 +119,7 @@ function M.install(g,options)
         if uiInstance then state.ui=uiInstance:inspect() end
         if arenaInstance then state.arena=arenaInstance:inspect() end
         if respawnInstance then state.respawn=respawnInstance:inspect() end
+        if firstContactInstance then state.firstContact=firstContactInstance:inspect() end
         return state
     end
     return root
