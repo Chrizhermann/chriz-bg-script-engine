@@ -2,6 +2,11 @@
 
 Read-only scouting dossier inspected against `C:\Users\chris\Games\Playground\game` (`EET` + `SCS` + `Spell Revisions` + `CEBG`, WeiDU decompilation & `tools/scout.py`). No gameplay, `.CRE`, `.BCS`, or `encounters.lua` changes have been made yet — this document records the verified live state and open design questions for Christopher.
 
+## Cross-Cutting Backlog Notes (Recorded During BOSS-04 Walkthrough)
+
+1. **BG1-first full blueprint (Christopher, 2026-11-29):** Complete all BG1 + TotSC encounters, area context, and core AI modules first as our verified blueprint for SoD, BG2, and ToB.
+2. **Per-Run Spellbook Randomizer (future module, Christopher, 2026-11-29 / 2026-12-10):** Split mid-/high-level caster books into a fixed core of signature/dangerous spells plus archetype-themed random pools rolled per playthrough/run (not per install). Cythandria (`#30 BG0615`) is marked as an early candidate.
+
 ## Overview
 
 | # | Area | Encounter | Actors (CRE) | Hook / Script Status |
@@ -40,6 +45,15 @@ All five are level-5 `OGRE_MAGE` (`STR 18/100`, `INT 16`, `WIS/DEX/CON/CHA 9`, s
 1. Should `BG2626` receive arena locks (`Door2605a`, `Door2608a`, etc.) during the Chapter 6 ambush so the party cannot walk straight into an adjacent building mid-ambush?
 2. Because `OGREMA_D` handles `OGRELEAD.DLG` while the other four spawn `ENEMY`, do any of them need `prebuff` / `opener` coordination (e.g., Mirror Image/Shield or offensive opening before closing to melee) — and should any changes stay scoped to `BG2626` because `OGREMA` is reused in `BG5601`/`BG5701`/`BG5901`?
 
+### Decided Design (Christopher, 2026-11-29)
+- Replace the 5 identical `OGREMA*` clones in `BG2626` with **Mahrok's asymmetric Oni mercenary band**:
+  1. **Mahrok** (Oni Fighter/Mage leader with Katana + *Haste* / *Mirror Image*).
+  2. **2× Ogre Berserkers** (heavy frontline bruisers).
+  3. **1× Control Oni Mage** (*Glitterdust*, *Slow*, *Lance of Disruption*).
+  4. **1× Oni Mage/Thief** (Wakizashi backstabber + *Sandthief's Ring*).
+- Trigger instant cutscene dialogue (`StartDialogNoSet(Player1)`) before player control returns (`0.0s` prebuff window); companions stay invisible until `Enemy()`.
+- Lock `BG2626` exits (`M.ARENA_LOCKS`) during the ambush, scoped cleanly to `BG2626` so `OGREMA` in `BG5601`/`BG5701`/`BG5901` is untouched.
+
 ---
 
 ## #27 `BG2619` — Candlekeep Catacombs L2 Disguised Leaders
@@ -64,6 +78,13 @@ All five are level-5 `OGRE_MAGE` (`STR 18/100`, `INT 16`, `WIS/DEX/CON/CHA 9`, s
 ### Open Design Questions
 1. Because `op151` turns the disguised leaders into the global shared resrefs `DOPPGR` and `DOPPLE`, any BGSE `orders` keyed to `DOPPGR`/`DOPPLE` would affect every generic doppelganger in the game (and any orders on `GORION3`/`ELMINS4`/`TETHTO3` vanish on `op151`). Should `BG2619` use area-scoped orders or leave the `op151` doppelgangers under baseline `auto` AI?
 2. Should `Door2615` and `Door5506` get arena locks in `BG2619` (noting that the four western `DOPPLE`s remain separate)?
+
+### Decided Design (Christopher, 2026-11-29)
+- Preserve `BG2619` as a surreal story encounter using dedicated post-`op151` doppelganger combat forms (`BGSE`-scoped resrefs instead of global `DOPPGR`/`DOPPLE`):
+  - False Gorion keeps his *Lightning Bolt* + *Flame Arrow* identity.
+  - False Elminster fights as an illusionist leader.
+  - False Tethtoril fights as a twisted cleric (*Flame Strike*).
+- Fix `ELMINS4.DLG` state `4` trust-trap pathing so all three stay disguised while leading the party into the four western `DOPPLE`s.
 
 ---
 
@@ -92,6 +113,13 @@ All five are level-5 `OGRE_MAGE` (`STR 18/100`, `INT 16`, `WIS/DEX/CON/CHA 9`, s
 2. Should `BG5506` get arena locks (`Door2619` / `Door2626`), considering the spiders / basilisks deeper in the caves?
 3. Observation only (mod/CRE scope, not BGSE combat AI): `BOR` and `TAM` have unslotted `HELM01` (and `TAM` has unslotted `BOW04` / `AROW11` / `AROW02`), and `SAKUL` has unslotted scrolls.
 
+### Decided Design (Christopher, 2026-12-10)
+- **No Arena Locks:** Leave `BG5506` exits completely open (nearby web traps and cave spiders already punish blind retreats).
+- **Slotting fixes:** Equip `HELM01` on both `BOR` and `TAM`, and equip `TAM`'s unslotted `BOW04` (*Longbow +1*) and `AROW11` (*Arrows +2*). Keep `BOR`'s *Darts of Stunning* (`DART03`) ready.
+- **Dispel Arrows:** Give `TAM` **1 *Arrow of Dispelling* (`AROW07`) on Hard (4)** and **2 on Insane (5)** in `QUIVER1` ahead of his *Acid Arrows +1* (lootable if he falls before firing).
+- **Haste vs. Slow pincer:** On Hard+, `PRAT` opens with *Haste* (`SPWI305`) on his squad (pushing `BOR` to 5 APR and `TAM` to 4.5 APR) followed by *Confusion* / *Glitterdust*; `SAKUL` opens with *Slow* (`SPWI312`) and uses *Dimension Jump* (`SPWI121`) to reposition behind the archers (both use carried scrolls on Hard+).
+- **Third-party cave spider chaos (Hard+):** `PRAT` triggers an **English** overhead bark (*"Let's see how ye like the eight-legged locals down here!"*) and draws unallied, third-party cave spiders (`SPIDPH`) from the side tunnels — hostile to whichever humanoid (`[HUMANOID]`) stands nearest, so stealth/repositioning can turn the spiders against Prat's own backline.
+
 ---
 
 ## #30 `BG0615` — Ch.7 Iron Throne Return: Cythandria & Golems
@@ -115,6 +143,11 @@ All five are level-5 `OGRE_MAGE` (`STR 18/100`, `INT 16`, `WIS/DEX/CON/CHA 9`, s
 1. Cythandria is a Conjurer (`0x800`) whose live spellbook currently has zero summon spells: should she stay strictly with her SCS spellbook (`prebuff` / `sequencers` orders overriding `DW#MS10`) or get Conjurer identity touches?
 2. Should anything special be coordinated around her `< 50% HP` surrender script (`CYTHAN.BCS`), e.g., ensuring an immediate prebuff doesn't interfere with dialogue or keeping her class surrender intact?
 
+### Decided Design (Christopher, 2026-12-10)
+- Keep `CYTHAN` at `66 HP` (no artificial HP bloat) and preserve existing `BG0615` Arena Locks (`Door0614`, `Door0621`) and `< 50% HP` surrender.
+- Give her difficulty-scaled L1–L5 prebuffs (*Stoneskin*, *Mirror Image*, *Shield*, *Protection from Missiles*, *Minor Globe of Invulnerability*, *Shadow Door*) so she survives long enough for her fight loop to play out.
+- Emphasize her **cowardly, summon- & AoE-focused** Conjurer playstyle: high caution and kiting + *Teleport Field* (`SPWI421`) behind `ARGHH` & `UGHH` (both immune to magic & *Web*), added Conjurer summons plus *Web* / *Stinking Cloud*, a ruthless **`2× Web` Minor Sequencer** (`ruthless = true`), and mark her book for the future Per-Run Spellbook Randomizer.
+
 ---
 
 ## #31 `BG0112` — Ch.7 Undercellar: Slythe & Krystin
@@ -136,6 +169,14 @@ All five are level-5 `OGRE_MAGE` (`STR 18/100`, `INT 16`, `WIS/DEX/CON/CHA 9`, s
 ### Open Design Questions
 1. Should `BG0112` get arena locks on all four exits (`DOOR0225`, `Door0114`, `Door0226`, `Door0224`)?
 2. What `prebuff` / opener choreography do you want for Slythe (`DW#PTN10` invisibility, `POTN34`, Assassin innates `C0AS#P1`/`C0A_A01`/`C0ASIN1`) and Krystin (`prebuff`, `DW#MS0` replacement via `orders.sequencers`, `SPWI611` *PfMW* contingency)?
+
+### Decided Design (Christopher, 2026-12-10)
+- **Arena Locks (`BG0112`):** Verified all four entrances (`BG0114`, `BG0224`, `BG0225`, `BG0226` -> `Door0112`) and exits carry `party_required = True` (`0x4`); lock all four exits (`DOOR0225`, `Door0114`, `Door0226`, `Door0224`) during combat.
+- **Wit & Hunting:** Set both `SLYTHE` (overriding his vanilla `WIS 3`) and `KRYSTI` to high **`clever`** (`not mastermind`) with active whole-area hunting (`guard = false`, extended search patience) once combat starts.
+- **Duo Only + Insane Stalker Prebuff:** Remove `KRYSTI`'s self-paralyzing Earth Elemental spells (`SPWI521`, `SPWI622`); the duo fights alone (no outside calls for help), except on **Insane (5)** where one pre-summoned invisible **`Invisible Stalker` (`SPWI601`)** already lurks at fight start.
+- **No-Double-Damage Kill Synergy:**
+  - `KRYSTI`: `0.00s` emergency ***Protection from Magical Weapons* (`SPWI611`)** Contingency (backed by *Shadow Door* / *Dimension Jump*), disabling Sequencer (*Web + Glitterdust* / Hard+ *Slow + Glitterdust + Greater Malison*), *True Seeing* (`SPWI609`) to deny invisibility hiding, *Breach* (`SPWI513`), and casts ***Improved Haste* (`SPWI613`) onto `SLYTHE`**.
+  - `SLYTHE`: Drinks *Potion of Magic Protection* (`POTN34`, 50% MR) on Hard+, coats *The Shadow's Blade +3* with *Poison Weapon* (`C0AS#P1`), and chains *Hide in Shadows* + *Potions of Invisibility* into guaranteed strikes on webbed/blinded targets.
 
 ---
 

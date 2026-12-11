@@ -82,6 +82,15 @@ and keep early companion routes (such as the Gnoll Stronghold for Dynaheir) fair
 targeted, lore-grounded tactical "spice" gradually across the world alongside our block-by-block SCS encounter
 replacements. See [2026-11-19-world-spice-and-encounter-pacing.md](plans/2026-11-19-world-spice-and-encounter-pacing.md).
 
+**English in-game text only (Christopher, 2026-12-10):** Christopher and the CEBG community play in English. Author
+every in-game dialogue line, overhead bark, item/creature name, and `.tra` entry in natural Baldur's Gate English.
+
+**Mandatory `Party Required` (`0x4`) entrance check for Arena Locks (Christopher, 2026-12-10):** Before adding any area
+to `M.ARENA_LOCKS`, inspect every incoming travel region in neighboring `.ARE` files and confirm flag `0x0004`
+(*"You must gather your party before venturing forth"*) is set on **all** entrances into the locked arena — or patch
+missing entrance flags / split-party handling explicitly — so a lone scout can never lock the rest of the party out of a
+boss fight.
+
 ## Tools
 
 - `python -I tools/scout.py <lab game folder> NEIRA [KARLAT ...] [--where]`: who a creature is, its scores,
