@@ -755,7 +755,7 @@ function M.new(g,options)
             if mindCount>=M.cacheLimit then minds,mindCount={},0 end
             mindCount=mindCount+1
         end
-        minds[sprite.m_id]={key=key,mind=made}
+        minds[sprite.m_id]={key=key,mind=made,group=w.group}
         record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,danger=w.danger,
             int=w.int,wis=w.wis,from=w.from,group=w.group,race=c.race,difficulty=c.difficulty,best=made.best})
         return made
@@ -3596,6 +3596,7 @@ function M.new(g,options)
             frame={area=area,self={id=id,x=sprite.m_pos.x,y=sprite.m_pos.y},enemies={},allies={}}
         end
         local m=mindFor(sprite,family)
+        local witGroup=minds[id] and minds[id].group or nil
         local casting=sprite.m_curAction and targeting.CASTS[sprite.m_curAction.m_actionID]==true or false
         local innates,carried={},{}
         local okBook,rows,itemsList=pcall(book,sprite)
@@ -3610,7 +3611,7 @@ function M.new(g,options)
                 carried[#carried+1]={resref=it.resref,uses=uses}
             end
         end
-        local reflex=M.firstcontact.defensiveReflex({x=sprite.m_pos.x,y=sprite.m_pos.y,wit=m.wit,family=family,
+        local reflex=M.firstcontact.defensiveReflex({x=sprite.m_pos.x,y=sprite.m_pos.y,wit=m.wit,group=witGroup,family=family,
             casting=casting},carried,innates,wake.blast)
         local prebuffed,queuedAction,queuedStep=false,nil,nil
         if reflex.prebuff then

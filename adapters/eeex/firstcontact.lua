@@ -476,8 +476,9 @@ function M.new(g,options)
         if type(exec)=='function' then
             pcall(exec,'Enemy()',sprite)
         end
-        if spriteEA(sprite)==128 and type(sprite.m_typeAI)=='table' then
-            pcall(function() sprite.m_typeAI.m_EnemyAlly=255 end)
+        if spriteEA(sprite)==128 then
+            pcall(function() if sprite.m_typeAI~=nil then sprite.m_typeAI.m_EnemyAlly=255 end end)
+            pcall(function() if sprite.m_liveTypeAI~=nil then sprite.m_liveTypeAI.m_EnemyAlly=255 end end)
         end
         counts.neutralsTurned=counts.neutralsTurned+1
     end
@@ -523,7 +524,8 @@ function M.new(g,options)
                     if okDoors and type(doorList)=='table' and c.origin then
                         local dst=c.dest or center
                         for _,d in ipairs(doorList) do
-                            if not d.open and segmentCrossesDoor(c.origin.x,c.origin.y,dst.x,dst.y,d.closedBox) then
+                            local doorBox=d.box or d.closedBox
+                            if not d.open and d.blocks~=false and segmentCrossesDoor(c.origin.x,c.origin.y,dst.x,dst.y,doorBox) then
                                 c.doorBlocked=true;break
                             end
                         end
@@ -535,10 +537,10 @@ function M.new(g,options)
             end
         end
 
-        -- Scan flight list whenever anything is flying, and front list only inside the watch window.
+        -- Scan flight list whenever anything is flying, and all area object lists inside the watch window.
         if area then
-            if flyingNow then
-                iterateList(g,area.m_lVertSortFlight,function(id)
+            local function scanList(listName)
+                iterateList(g,area[listName],function(id)
                     if type(id)=='number' and not activeProjectiles[id] then
                         local obj=g.EEex_GameObject_Get(id)
                         if obj and not g.EEex_GameObject_IsSprite(obj,true) then
@@ -547,15 +549,15 @@ function M.new(g,options)
                     end
                 end)
             end
+            if flyingNow then
+                scanList('m_lVertSortFlight')
+            end
             if tick<=watchUntilTick then
-                iterateList(g,area.m_lVertSort,function(id)
-                    if type(id)=='number' and not activeProjectiles[id] then
-                        local obj=g.EEex_GameObject_Get(id)
-                        if obj and not g.EEex_GameObject_IsSprite(obj,true) then
-                            registerProjectile(id,obj,areaRes,tick)
-                        end
+                for _,listName in ipairs(sense.areaLists) do
+                    if not (flyingNow and listName=='m_lVertSortFlight') then
+                        scanList(listName)
                     end
-                end)
+                end
             end
         end
 

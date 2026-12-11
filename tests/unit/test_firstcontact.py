@@ -146,8 +146,12 @@ def test_firstcontact_chorus_projectile_and_3tier_reflexes(backend):
         local fireTrue = fc.defensiveReflex({x = 1600, y = 1866, wit = 'normal', family = 'fighter'}, {{resref = 'POTN02', uses = 1}}, {}, {x = 1600, y = 1866, radius = 256, fire = true})
         assert(fireTrue.action and fireTrue.action.resref == 'POTN02')
 
-        -- Clever mage steps out of blast circle when not casting
-        local cleverStep = fc.defensiveReflex({x = 1720, y = 1866, wit = 'clever', family = 'mage', casting = false}, {}, {}, {x = 1600, y = 1866, radius = 256, fire = true})
+        -- Clever mage (high group) steps out of blast circle when not casting;
+        -- ordinary fighter lifted to clever on Insane (group='average') does NOT Matrix-dodge in mid-air!
+        local avgFighter = fc.defensiveReflex({x = 1720, y = 1866, wit = 'clever', group = 'average', family = 'fighter', casting = false}, {}, {}, {x = 1600, y = 1866, radius = 256, fire = true})
+        assert(avgFighter.prebuff == true and avgFighter.action == nil and avgFighter.step == nil)
+
+        local cleverStep = fc.defensiveReflex({x = 1720, y = 1866, wit = 'clever', group = 'high', family = 'mage', casting = false}, {}, {}, {x = 1600, y = 1866, radius = 256, fire = true})
         assert(cleverStep.prebuff == true and cleverStep.action == nil and cleverStep.step ~= nil)
         assert(targeting.distance(cleverStep.step, {x = 1600, y = 1866}) >= 256 + 24 - 1)
         local cleverCasting = fc.defensiveReflex({x = 1720, y = 1866, wit = 'clever', family = 'mage', casting = true}, {}, {}, {x = 1600, y = 1866, radius = 256})
@@ -485,5 +489,177 @@ def test_firstcontact_adapter_drasus_bridge_and_skirmish_lockout(backend):
         g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = 254
         fc:fastStep()
         assert(fc:inspect().counts.wakes == wakesBefore)
+        """,
+    )
+
+
+@pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
+def test_firstcontact_adapter_door_box_and_under_list(backend):
+    """doors.lua shape (box/blocks) muffles closed-door chorus while non-blocking does not; m_lVertSortUnder catches projectiles."""
+    _run_lua(
+        backend,
+        """
+        local choiceMod = require('adapters.eeex.choice')
+        local fcAdapterMod = require('adapters.eeex.firstcontact')
+
+        local tick = 100
+        local objects = {}
+        local function ptrList(items) return {m_nCount = #items, _items = items} end
+        local function cstr(s) return {get = function() return s end, m_pchData = {get = function() return s end}} end
+        local function makeSprite(id, res, x, y, ea, scripts)
+            local sp = {
+                m_id = id, m_resref = cstr(res), m_scriptName = cstr(res), m_pos = {x = x, y = y},
+                m_typeAI = {m_EnemyAlly = ea, m_Class = 2, m_Race = 1, m_General = 1},
+                m_baseStats = {m_generalState = 0, m_hitPoints = 60, m_maxHitPoints = 60},
+                m_curAction = {m_actionID = 0}, m_queuedActions = ptrList({}),
+                m_timedEffectList = ptrList({}), m_equipedEffectList = ptrList({}),
+                m_memorizedSpellsMage = {getReference = function() return ptrList({}) end},
+                m_memorizedSpellsPriest = {getReference = function() return ptrList({}) end},
+                m_memorizedSpellsInnate = {getReference = function() return ptrList({}) end},
+                m_equipment = {m_selectedWeapon = 0, m_selectedWeaponAbility = 0, m_items = {get = function() return nil end}},
+                m_lStats = {[1] = 60, [34] = 9, [36] = 17, [38] = 12, [40] = 12},
+                _levels = scripts or {}, _locals = {},
+                GetQuickButtons = function() return ptrList({}) end,
+            }
+            objects[id] = sp
+            return sp
+        end
+
+        local pc1 = makeSprite(1, 'PC1', 100, 500, 2)
+        local pc2 = makeSprite(2, 'PC2', 120, 520, 2)
+        local pc3 = makeSprite(3, 'PC3', 140, 480, 2)
+        local guard = makeSprite(10, 'GUARD1', 620, 500, 128, {[7] = 'dw1melee'})
+
+        -- Closed door at x=350..380 across y=440..560
+        local doorsList = {}
+        local doorId = 80
+        objects[doorId] = {
+            m_id = doorId, m_objectType = 5, m_dwFlags = 0, -- closed, unlocked
+            m_rClosedBounding = {left = 350, top = 440, right = 380, bottom = 560},
+            m_nClosedPolygon = 4, m_nClosedSearch = 4,
+            m_ptDest1 = {x = 340, y = 500}, m_ptDest2 = {x = 390, y = 500},
+            m_triggerName = cstr(''), m_keyType = cstr(''),
+            m_trapActivated = 0, m_lockDifficulty = 0,
+        }
+        doorsList[1] = doorId
+
+        local underProj = {
+            m_id = 95, m_projectileType = 250, m_bReachedDestination = 0, m_sourceId = 1, m_explosionRange = 256,
+            m_pos = {x = 350, y = 1000}, m_posDest = {x = 640, y = 1000},
+            m_effectList = ptrList({{m_sourceRes = cstr('SPWI304'), m_casterLevel = 9, m_effectId = 12, m_dWFlags = 0x80000}}),
+        }
+
+        local area = {
+            m_resref = cstr('AR0602'), m_header = {m_areaType = 0},
+            m_lVertSort = ptrList({1, 2, 3, 10, doorId}),
+            m_lVertSortBack = ptrList({}),
+            m_lVertSortFlight = ptrList({}),
+            m_lVertSortUnder = ptrList({}),
+        }
+        for _, sp in pairs(objects) do
+            if sp.m_resref then sp.m_pArea = area end
+        end
+
+        local fbRec = {kind = 'SPL', resref = 'SPWI304', level = 3, spellType = 1, exclusion = 0, flags = 0, school = 6, secondary = 10, casting = {},
+            abilities = {{target = 4, range = 30, speed = 3, projectile = 251, effects = {
+                {opcode = 12, target = 2, power = 3, p1 = 0, p2 = 0x80000, dice = 6, sides = 6, timing = 1,
+                    resist = 1, save = 2, saveBonus = 0, duration = 0, prob1 = 100, prob2 = 0, special = 0, res = ''}
+            }}}}
+        local reader = {
+            get = function(kind, res) if kind == 'SPL' and res == 'SPWI304' then return fbRec end return nil end,
+            idsName = function() return 'HUMAN' end,
+            lookup = function(kind, id) if kind == 'PRO' and id == 251 then return {kind = 'PRO', type = 3, radius = 256, areaFlags = 0} end return nil end,
+        }
+
+        local g = {}
+        g.BGSE_HOOKED = {dw1melee = 'fighter'}
+        g.CGameObjectType = {DOOR = 5}
+        g.EngineGlobals = {g_pBaldurChitin = {m_pObjectGame = {m_worldTime = {m_gameTime = 100}, m_options = {m_nDifficultyLevel = 4}}}}
+        g.EEex_GameObject_Get = function(id) return objects[id] end
+        g.EEex_GameObject_IsSprite = function(o) return o ~= nil and o.m_resref ~= nil end
+        g.EEex_GameObject_CastUserType = function(o) return o end
+        g.EEex_Projectile_Type = {Unknown = 1, CProjectile = 2, CProjectileArea = 8}
+        g.EEex_Projectile_GetType = function(o) if o and o.m_id == 95 then return 8 end return 1 end
+        g.EEex_CastUD = function(o) return o end
+        g.EEex_AIBase_GetScriptLevelResRef = function(o, lvl) return o._levels[lvl] or '' end
+        g.EEex_Utility_IterateCPtrList = function(list, fn)
+            for _, v in ipairs(list and list._items or {}) do if fn(v) == true then break end end
+        end
+        g.EEex_Utility_FreeCPtrList = function() end
+        g.EEex_Sprite_GetState = function(o) return o.m_baseStats.m_generalState end
+        g.EEex_Sprite_GetStat = function(o, st) return (o.m_lStats and o.m_lStats[st]) or 0 end
+        g.EEex_Sprite_GetCastTimer = function() return -1 end
+        g.EEex_Sprite_GetLocalInt = function(o, k) return o._locals[k] or 0 end
+        g.EEex_Sprite_SetLocalInt = function(o, k, v) o._locals[k] = v end
+        g.EEex_Sprite_GetCasterLevelForSpell = function() return 9 end
+        g.EEex_Sprite_GetInPortrait = function(i) return i == 0 and pc1 or nil end
+        g.EEex_GetUDAux = function(o) o._aux = o._aux or {} return o._aux end
+        g.EEex_Sprite_ForAllOfTypeStringInRange = function(sp, pat, range, fn)
+            g.EEex_Area_ForAllOfTypeStringInRange(area, sp.m_pos.x, sp.m_pos.y, pat, range, fn, 1, 0)
+        end
+        g.EEex_BAnd = function(a, b)
+            local res, bit = 0, 1
+            while a > 0 and b > 0 do
+                if a % 2 == 1 and b % 2 == 1 then res = res + bit end
+                a, b, bit = math.floor(a / 2), math.floor(b / 2), bit * 2
+            end
+            return res
+        end
+        g.EEex_Area_GetVisible = function() return area end
+        g.EEex_Area_ForAllOfTypeStringInRange = function(a, x, y, pattern, range, fn)
+            for _, id in ipairs(a.m_lVertSort._items) do
+                local o = objects[id]
+                if o and o.m_resref then
+                    local dx, dy = o.m_pos.x - x, (o.m_pos.y - y) * 4 / 3
+                    if math.sqrt(dx * dx + dy * dy) <= range then fn(o) end
+                end
+            end
+        end
+        g.EEex_Action_ExecuteResponseStringOnAIBaseInstantly = function(text, o)
+            if text == 'Enemy()' then o.m_typeAI.m_EnemyAlly = 255 end
+        end
+        g.EEex_Action_QueueResponseStringOnAIBase = function() end
+        g.EEex_GameObject_ApplyEffect = function() return true end
+
+        local root = {now = function() return tick end}
+        local ch = choiceMod.new(g, {reader = reader, prebuffs = false, contingencies = false, wit = true})
+        ch:attach(root)
+        local fc = fcAdapterMod.new(g, {enabled = true, choice = ch, reader = reader, getRoot = function() return root end})
+        root.firstContact = fc
+
+        -- 1. Blocking closed door muffles 3-caster chorus
+        for _, sp in ipairs({pc1, pc2, pc3}) do
+            fc:onStarted(sp, {m_actionID = 95, m_string1 = cstr('SPWI304'), m_dest = {x = 620, y = 500}})
+        end
+        fc:fastStep()
+        tick = 104
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = 104
+        fc:fastStep()
+        assert(guard.m_typeAI.m_EnemyAlly == 128 and fc:inspect().counts.chorusWakes == 0)
+
+        -- 2. Non-blocking door (m_nClosedSearch == 0) does NOT muffle chorus
+        objects[doorId].m_nClosedSearch = 0
+        tick = 105
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = 105
+        fc:fastStep()
+        tick = 109
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = 109
+        fc:fastStep()
+        assert(guard.m_typeAI.m_EnemyAlly == 255 and fc:inspect().counts.chorusWakes == 1)
+
+        -- 3. m_lVertSortUnder catches projectile inside watchUntilTick
+        local guard2 = makeSprite(11, 'GUARD2', 640, 1000, 128, {[7] = 'dw1melee'})
+        guard2.m_pArea = area
+        table.insert(area.m_lVertSort._items, 11)
+        objects[95] = underProj
+        table.insert(area.m_lVertSortUnder._items, 95)
+        fc._onProjectileMutated({originatingSprite = pc1})
+        tick = 110
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = 110
+        fc:fastStep()
+        tick = 113
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = 113
+        fc:fastStep()
+        assert(guard2.m_typeAI.m_EnemyAlly == 255 and fc:inspect().counts.projectileWakes == 1)
         """,
     )

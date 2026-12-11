@@ -13605,7 +13605,8 @@ function M.defensiveReflex(actor,items,innates,blast,custom)
         end
     end
     local step=nil
-    if actor.wit=='clever' and actor.casting~=true and not action and type(blast)=='table' then
+    local canStep=(actor.wit=='clever') and (actor.group==nil or actor.group=='high')
+    if canStep and actor.casting~=true and not action and type(blast)=='table' then
         local radius=number(blast.radius) and blast.radius or 0
         if radius>0 and number(actor.x) and number(actor.y) and number(blast.x) and number(blast.y) then
             local dx=actor.x-blast.x
@@ -17301,7 +17302,7 @@ function M.new(g,options)
             if mindCount>=M.cacheLimit then minds,mindCount={},0 end
             mindCount=mindCount+1
         end
-        minds[sprite.m_id]={key=key,mind=made}
+        minds[sprite.m_id]={key=key,mind=made,group=w.group}
         record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,danger=w.danger,
             int=w.int,wis=w.wis,from=w.from,group=w.group,race=c.race,difficulty=c.difficulty,best=made.best})
         return made
@@ -20142,6 +20143,7 @@ function M.new(g,options)
             frame={area=area,self={id=id,x=sprite.m_pos.x,y=sprite.m_pos.y},enemies={},allies={}}
         end
         local m=mindFor(sprite,family)
+        local witGroup=minds[id] and minds[id].group or nil
         local casting=sprite.m_curAction and targeting.CASTS[sprite.m_curAction.m_actionID]==true or false
         local innates,carried={},{}
         local okBook,rows,itemsList=pcall(book,sprite)
@@ -20156,7 +20158,7 @@ function M.new(g,options)
                 carried[#carried+1]={resref=it.resref,uses=uses}
             end
         end
-        local reflex=M.firstcontact.defensiveReflex({x=sprite.m_pos.x,y=sprite.m_pos.y,wit=m.wit,family=family,
+        local reflex=M.firstcontact.defensiveReflex({x=sprite.m_pos.x,y=sprite.m_pos.y,wit=m.wit,group=witGroup,family=family,
             casting=casting},carried,innates,wake.blast)
         local prebuffed,queuedAction,queuedStep=false,nil,nil
         if reflex.prebuff then
@@ -23206,8 +23208,9 @@ function M.new(g,options)
         if type(exec)=='function' then
             pcall(exec,'Enemy()',sprite)
         end
-        if spriteEA(sprite)==128 and type(sprite.m_typeAI)=='table' then
-            pcall(function() sprite.m_typeAI.m_EnemyAlly=255 end)
+        if spriteEA(sprite)==128 then
+            pcall(function() if sprite.m_typeAI~=nil then sprite.m_typeAI.m_EnemyAlly=255 end end)
+            pcall(function() if sprite.m_liveTypeAI~=nil then sprite.m_liveTypeAI.m_EnemyAlly=255 end end)
         end
         counts.neutralsTurned=counts.neutralsTurned+1
     end
@@ -23253,7 +23256,8 @@ function M.new(g,options)
                     if okDoors and type(doorList)=='table' and c.origin then
                         local dst=c.dest or center
                         for _,d in ipairs(doorList) do
-                            if not d.open and segmentCrossesDoor(c.origin.x,c.origin.y,dst.x,dst.y,d.closedBox) then
+                            local doorBox=d.box or d.closedBox
+                            if not d.open and d.blocks~=false and segmentCrossesDoor(c.origin.x,c.origin.y,dst.x,dst.y,doorBox) then
                                 c.doorBlocked=true;break
                             end
                         end
@@ -23265,10 +23269,10 @@ function M.new(g,options)
             end
         end
 
-        -- Scan flight list whenever anything is flying, and front list only inside the watch window.
+        -- Scan flight list whenever anything is flying, and all area object lists inside the watch window.
         if area then
-            if flyingNow then
-                iterateList(g,area.m_lVertSortFlight,function(id)
+            local function scanList(listName)
+                iterateList(g,area[listName],function(id)
                     if type(id)=='number' and not activeProjectiles[id] then
                         local obj=g.EEex_GameObject_Get(id)
                         if obj and not g.EEex_GameObject_IsSprite(obj,true) then
@@ -23277,15 +23281,15 @@ function M.new(g,options)
                     end
                 end)
             end
+            if flyingNow then
+                scanList('m_lVertSortFlight')
+            end
             if tick<=watchUntilTick then
-                iterateList(g,area.m_lVertSort,function(id)
-                    if type(id)=='number' and not activeProjectiles[id] then
-                        local obj=g.EEex_GameObject_Get(id)
-                        if obj and not g.EEex_GameObject_IsSprite(obj,true) then
-                            registerProjectile(id,obj,areaRes,tick)
-                        end
+                for _,listName in ipairs(sense.areaLists) do
+                    if not (flyingNow and listName=='m_lVertSortFlight') then
+                        scanList(listName)
                     end
-                end)
+                end
             end
         end
 

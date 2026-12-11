@@ -299,7 +299,8 @@ function M.defensiveReflex(actor,items,innates,blast,custom)
         end
     end
     local step=nil
-    if actor.wit=='clever' and actor.casting~=true and not action and type(blast)=='table' then
+    local canStep=(actor.wit=='clever') and (actor.group==nil or actor.group=='high')
+    if canStep and actor.casting~=true and not action and type(blast)=='table' then
         local radius=number(blast.radius) and blast.radius or 0
         if radius>0 and number(actor.x) and number(actor.y) and number(blast.x) and number(blast.y) then
             local dx=actor.x-blast.x
