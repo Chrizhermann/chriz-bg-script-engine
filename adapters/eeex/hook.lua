@@ -76,7 +76,8 @@ function M.settings(g)
     local families={}
     for family,key in pairs(M.keys) do families[family]=ini(g,key)~=0 end
     return {enabled=ini(g,'Enabled')~=0,families=families,others=ini(g,'Others')~=0,
-        ambushes=ini(g,'Ambushes')~=0,respawns=ini(g,'Respawns')~=0}
+        ambushes=ini(g,'Ambushes')~=0,respawns=ini(g,'Respawns')~=0,
+        firstContact=ini(g,'FirstContact')~=0}
 end
 local function store(g,key,value)
     local set=rawget(g,'Infinity_SetINIValue')
@@ -506,15 +507,21 @@ function M.install(g,options)
             if type(current)=='table' and current.respawn and type(current.respawn.onDestroyed)=='function' then
                 pcall(current.respawn.onDestroyed,current.respawn)
             end
+            if type(current)=='table' and current.firstContact and type(current.firstContact.onDestroyed)=='function' then
+                pcall(current.firstContact.onDestroyed,current.firstContact)
+            end
         end)
         root.listening=true
     end
-    -- Every sprite's action start reaches the current director; EEex keeps listeners for the
-    -- whole session, so this one is added once and finds the current root each time.
-    if director and not root.watching and type(rawget(g,'EEex_Action_AddSpriteStartedActionListener'))=='function' then
+    -- Every sprite's action start reaches the current director and first-contact watcher; EEex keeps
+    -- listeners for the whole session, so this one is added once and finds the current root each time.
+    if (director or options.firstContact) and not root.watching and type(rawget(g,'EEex_Action_AddSpriteStartedActionListener'))=='function' then
         g.EEex_Action_AddSpriteStartedActionListener(function(sprite,action)
             local current=rawget(g,'BGSE')
             if type(current)=='table' and current.director then current.director:onStarted(sprite,action) end
+            if type(current)=='table' and current.firstContact and type(current.firstContact.onStarted)=='function' then
+                pcall(current.firstContact.onStarted,current.firstContact,sprite,action)
+            end
         end)
         root.watching=true
     end

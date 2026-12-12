@@ -196,6 +196,23 @@ function M.new(g,options)
         s.searched,s.clues,s.hits,s.called,s.ambushTick={},{},{},nil,nil
     end
 
+    -- An immediate off-screen ambush clue recorded at first contact so an awakened creature hunts
+    -- toward the caster even through fog of war or smoke.
+    function seeker:alertClue(id,clue,tick)
+        local s=state(id)
+        s.fought=tick
+        if s.gaveUp and tick>s.gaveUp then s.gaveUp,s.since=nil,nil end
+        if type(clue)=='table' and type(clue.x)=='number' and type(clue.y)=='number' then
+            local attacker=type(clue.id)=='number' and clue.id or 0
+            s.hits[attacker]={kind='hit',id=attacker,x=clue.x,y=clue.y,tick=tick,near=false}
+            counts.hitClues=counts.hitClues+1
+        end
+    end
+    function seeker:hasFought(id)
+        local s=states[id]
+        return s~=nil and s.fought~=nil
+    end
+
     -- Whether two creatures stand in the same area.
     local function together(a,b)
         local ok,same=pcall(function()
@@ -410,7 +427,8 @@ function M.new(g,options)
     -- is held from here), or nil and why its own life goes on ('no-clue', 'given-up'). m: its profile;
     -- rows and carried: what it has ready (adapters/eeex/choice.lua's book); zoneAt(p): whether a spot
     -- lies in a danger zone, where no search walks or jumps; orders: its designer's orders.
-    function seeker:decide(sprite,frame,tick,family,m,rows,carried,zoneAt,orders)
+    function seeker:decide(sprite,frame,tick,family,m,rows,carried,zoneAt,orders,zoneCrosses)
+        local crosses=type(zoneCrosses)=='function' and zoneCrosses or zoneAt
         local self=frame.self
         local id=self.id
         local s=state(id)
@@ -460,21 +478,33 @@ function M.new(g,options)
             return nil,why
         end
         if d.gaveUp then giveUp(s,id,tick,newest and 'patience' or 'no-clue') end
-        if (d.kind=='search' or d.kind=='teleport' or d.kind=='guard') and type(zoneAt)=='function' then
-            if zoneAt(d.toward or d.point) then
-                -- A guard's place in a danger zone: it looks out where it is.
+        if d.kind=='teleport' then
+            if type(zoneAt)=='function' then
+                if zoneAt(d.toward) then
+                    -- The spot itself lies in a danger zone: count it as searched.
+                    d={kind='look',key=d.key,searched=d.key,zone=true}
+                elseif zoneAt(d.point) then
+                    -- A jump that would land in a danger zone short of its spot: walk when safe.
+                    if type(crosses)=='function' and crosses(d.toward) then
+                        d={kind='look',key=d.key,searched=d.key,zone=true}
+                    else
+                        d={kind='search',point=d.toward,clue=d.clue,target=d.target,key=d.key}
+                    end
+                end
+            end
+        elseif (d.kind=='search' or d.kind=='guard') and type(crosses)=='function' then
+            if crosses(d.toward or d.point) then
+                -- A guard's place or walk that enters a danger zone: look out where it is.
                 if d.kind=='guard' then d.kind,d.point,d.zone='look',nil,true
                 else d={kind='look',key=d.key,searched=d.key,zone=true} end
-            elseif d.kind=='teleport' and zoneAt(d.point) then
-                -- A jump that would land in a danger zone short of its spot: the creature walks there.
-                d={kind='search',point=d.toward,clue=d.clue,target=d.target,key=d.key}
             end
-        elseif d.kind=='door' and type(zoneAt)=='function' then
-            if d.toward and zoneAt(d.toward) then
+        elseif d.kind=='door' and type(crosses)=='function' then
+            if d.toward and crosses(d.toward) then
                 -- A spot in a danger zone counts as searched, door or not.
                 d={kind='look',key=d.key,searched=d.key,zone=true}
-            elseif zoneAt(d.point) or (d.behind and zoneAt(d.behind)) then
-                -- A door it would open or look behind from inside a danger zone: left for now.
+            elseif (type(zoneAt)=='function' and (zoneAt(d.point) or (d.behind and zoneAt(d.behind))))
+                or crosses(d.point) or (d.behind and crosses(d.behind)) then
+                -- A door it would open or look behind from inside or across a danger zone: left for now.
                 s.doors[d.door]=tick
                 d={kind='look',key=d.key,searched=d.searched,zone=true}
             end

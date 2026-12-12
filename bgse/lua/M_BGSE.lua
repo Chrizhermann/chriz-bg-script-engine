@@ -7740,6 +7740,35 @@ function M.adjust(input,o,enemyAt)
     o.score=o.worth-(number(o.cost) and o.cost or 0)
     return o
 end
+
+-- Whether point q lies inside any zone that hurts f (used for search teleports and zone ends).
+-- Dull or raging creatures ignore zones.
+function M.blocksPoint(input,q)
+    if not M.active(input) or type(q)~='table' or not number(q.x) or not number(q.y) then return false end
+    local f=input.frame.self
+    if wit(input)=='dull' or M.raging(f) then return false end
+    for _,h in ipairs(hurting(input,f)) do
+        if M.inside(h.zone,q) then return true end
+    end
+    return false
+end
+
+-- Whether walking in a straight line from f's position to q crosses any zone that hurts f
+-- (excluding zones f already stands inside, which M.escape handles). Dull or raging creatures
+-- ignore zones; immune creatures have no hurting zones and walk right through.
+function M.blocksWalk(input,q)
+    if not M.active(input) or type(q)~='table' or not number(q.x) or not number(q.y) then return false end
+    local f=input.frame.self
+    if not number(f.x) or not number(f.y) or wit(input)=='dull' or M.raging(f) then return false end
+    local hurts=hurting(input,f)
+    if #hurts==0 then return false end
+    local speed=speedOf(f)
+    local t=M.ROUND+targeting.distance(f,q)/speed
+    for _,h in ipairs(hurts) do
+        if not M.inside(h.zone,f) and #spans(h.zone,f,q,speed,t)>0 then return true end
+    end
+    return false
+end
 return M
 end
 factories["combat-intent.choice"]=function(require)
@@ -13274,6 +13303,331 @@ end
 
 return M
 end
+factories["combat-intent.firstcontact"]=function(require)
+-- Off-screen first-contact perception and honest survival reflexes (Challenge Mode #15, Phase 1).
+-- Pure policy logic: zero engine calls, zero damage reduction, zero player cast blocks.
+-- Enforces the Permanent First-Contact Seal so fast wake-ups apply at most once per creature before
+-- combat begins and never trigger again during skirmishes or kiting.
+local targeting=require('combat-intent.targeting')
+local M={}
+
+M.CONFIG={
+    reactionTicks=3,
+    windowTicks=30,
+    sightRange=448,
+    chorusCount=3,
+    chorusWindowTicks=30,
+    chorusEarshot=680,
+    groupRadius=320,
+    hostileNearMargin=160,
+    threatMargin=48,
+    stepMargin=24,
+    maxStepWalk=360,
+}
+
+M.RAGE_INNATES={'C0BER#00','SPCL321','SPIN117'}
+M.POTION_GROUPS={
+    {fireOnly=false,resrefs={'POTN35','DW#PTN35'}},
+    {fireOnly=false,resrefs={'POTN34','DW#PTN34'}},
+    {fireOnly=false,resrefs={'POTN33','DW#PTN33'}},
+    {fireOnly=true,resrefs={'POTN02','DW#PTN02'}},
+    {fireOnly=false,resrefs={'POTN11','DW#PTN11'}},
+}
+
+local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
+local function list(t) return type(t)=='table' and t or {} end
+local function upper(s) return type(s)=='string' and s:upper() or '' end
+
+local function config(custom)
+    if type(custom)~='table' then return M.CONFIG end
+    local out={}
+    for k,v in pairs(M.CONFIG) do out[k]=custom[k]~=nil and custom[k] or v end
+    return out
+end
+
+local function reachesFoes(role)
+    if type(role)~='table' or type(role.who)~='table' then return false end
+    local who=role.who
+    if who.target==true or who.point==true or who.everyone==true then return true end
+    if who.area==true then
+        local f=role.filters
+        return type(f)~='table' or f.enemies==true or f.all==true or f.allies~=true
+    end
+    return false
+end
+
+-- Whether a classified spell (combat-intent/spells.lua) is offensive for off-screen first-contact.
+-- Pure buffs, heals, summons, unlocks, and invisibility-only detection (Oracle, True Seeing,
+-- Wizard Eye) return false so honest scouting and buffing never wake unengaged encounters.
+function M.isOffensiveSpell(spell)
+    if type(spell)~='table' or type(spell.roles)~='table' then return false end
+    local r=spell.roles
+    if reachesFoes(r.damage) or reachesFoes(r.disable) or reachesFoes(r.debuff) then return true end
+    local rem=r.removal
+    if reachesFoes(rem) and type(rem.kinds)=='table' then
+        for kind,on in pairs(rem.kinds) do
+            if on==true and kind~='invisibility' then return true end
+        end
+    end
+    return false
+end
+
+function M.isSealed(actor)
+    if type(actor)~='table' then return true end
+    return actor.sealed==true or (number(actor.fcLocal) and actor.fcLocal>=1)
+end
+
+function M.inInitialWindow(sealTick,tick,custom)
+    if not number(sealTick) or not number(tick) or tick<sealTick then return false end
+    return (tick-sealTick)<=config(custom).windowTicks
+end
+
+local function baseEligible(actor,context)
+    if type(actor)~='table' or actor.alive~=true or actor.hooked~=true then return false end
+    if M.isSealed(actor) then return false end
+    if type(context)=='table' and context.cutscene==true then return false end
+    return true
+end
+
+function M.canWakeHostile(actor,context)
+    if not baseEligible(actor,context) then return false end
+    return number(actor.ea) and actor.ea>=200 and actor.ea~=254
+end
+
+function M.canWakeNeutral(actor,context)
+    if not baseEligible(actor,context) then return false end
+    if actor.ea~=128 then return false end
+    if number(actor.minHp) and actor.minHp>0 then return false end
+    if type(context)=='table' and context.hostileNearTarget==true then return false end
+    return true
+end
+
+local function sideKey(actor,context)
+    if M.canWakeHostile(actor,context) then return 'evil' end
+    if M.canWakeNeutral(actor,context) then return 'neutral' end
+    return nil
+end
+
+function M.threatens(attack,actor,custom)
+    if type(attack)~='table' or type(actor)~='table' then return false end
+    if attack.targetId~=nil and actor.id~=nil and attack.targetId==actor.id then return true end
+    if type(attack.dest)=='table' then
+        local radius=number(attack.radius) and math.max(0,attack.radius) or 0
+        return targeting.distance(actor,attack.dest)<=radius+config(custom).threatMargin
+    end
+    return false
+end
+
+function M.collectGroup(seeds,candidates,context,custom)
+    local cfg=config(custom)
+    local chosen,out={},{}
+    for _,seed in ipairs(list(seeds)) do
+        local sSide=sideKey(seed,context)
+        if sSide then
+            if seed.id~=nil and not chosen[seed.id] then
+                chosen[seed.id]=true
+                out[#out+1]=seed
+            end
+            for _,cand in ipairs(list(candidates)) do
+                if cand.id~=nil and not chosen[cand.id] and sideKey(cand,context)==sSide then
+                    if targeting.distance(seed,cand)<=cfg.groupRadius then
+                        chosen[cand.id]=true
+                        out[#out+1]=cand
+                    end
+                end
+            end
+        end
+    end
+    table.sort(out,function(a,b) return a.id<b.id end)
+    return out
+end
+
+local function blastOf(attack)
+    if type(attack)~='table' or type(attack.dest)~='table' then return nil end
+    return {x=attack.dest.x,y=attack.dest.y,radius=number(attack.radius) and math.max(0,attack.radius) or 0,
+        fire=attack.fire==true}
+end
+
+-- Synchronized chorus windup earshot: 3+ distinct good-side casters winding up offensive casts
+-- within chorusWindowTicks and chorusEarshot (680 px) of an eligible threatened group.
+function M.evaluateChorus(casts,candidates,context,tick,custom)
+    if not number(tick) then return {} end
+    local cfg=config(custom)
+    local active,casters,distinct={}, {}, 0
+    for _,c in ipairs(list(casts)) do
+        if type(c)=='table' and c.offensive==true and c.doorBlocked~=true and number(c.tick) then
+            local age=tick-c.tick
+            if age>=0 and age<=cfg.chorusWindowTicks then
+                active[#active+1]=c
+                if c.casterId~=nil and not casters[c.casterId] then
+                    casters[c.casterId]=true
+                    distinct=distinct+1
+                end
+            end
+        end
+    end
+    if distinct<cfg.chorusCount then return {} end
+    local seeds,blastById,clueById={},{},{}
+    for _,cand in ipairs(list(candidates)) do
+        if cand.id~=nil and sideKey(cand,context) then
+            local hearCast,nearestDist=nil,math.huge
+            for _,c in ipairs(active) do
+                if type(c.origin)=='table' then
+                    local d=targeting.distance(cand,c.origin)
+                    if d<=cfg.chorusEarshot and M.threatens(c,cand,cfg) and d<nearestDist then
+                        nearestDist=d
+                        hearCast=c
+                    end
+                end
+            end
+            if hearCast then
+                seeds[#seeds+1]=cand
+                clueById[cand.id]=hearCast.origin
+                blastById[cand.id]=blastOf(hearCast)
+            end
+        end
+    end
+    if #seeds==0 then return {} end
+    local group=M.collectGroup(seeds,candidates,context,cfg)
+    local out={}
+    for _,m in ipairs(group) do
+        local clue=clueById[m.id]
+        local blast=blastById[m.id]
+        if not clue then
+            local bestD=math.huge
+            for _,seed in ipairs(seeds) do
+                local d=targeting.distance(m,seed)
+                if d<bestD then
+                    bestD=d
+                    clue=clueById[seed.id]
+                    blast=blast or blastById[seed.id]
+                end
+            end
+        end
+        out[#out+1]={id=m.id,wakeTick=tick+cfg.reactionTicks,turnHostile=(m.ea==128),reason='chorus',
+            clue=clue,blast=blast}
+    end
+    return out
+end
+
+-- Mid-air projectile sight: an in-flight offensive projectile entering 448 px LoS of an eligible
+-- viewer alerts all threatened members of its group and wakes the group after reactionTicks (3 = 0.2s).
+function M.evaluateProjectile(proj,candidates,context,tick,custom)
+    if type(proj)~='table' or proj.offensive~=true or not number(tick) then return {} end
+    local cfg=config(custom)
+    local viewers={}
+    for _,cand in ipairs(list(candidates)) do
+        if cand.id~=nil and sideKey(cand,context) then
+            local sees=cand.seesProjectile
+            if sees==nil and type(proj.pos)=='table' then
+                sees=targeting.distance(cand,proj.pos)<=cfg.sightRange
+            end
+            if sees==true then viewers[#viewers+1]=cand end
+        end
+    end
+    if #viewers==0 then return {} end
+    local seeds,seenSeed={},{}
+    for _,viewer in ipairs(viewers) do
+        local vSide=sideKey(viewer,context)
+        for _,cand in ipairs(list(candidates)) do
+            if cand.id~=nil and not seenSeed[cand.id] and sideKey(cand,context)==vSide then
+                if (cand.id==viewer.id or targeting.distance(viewer,cand)<=cfg.groupRadius) and M.threatens(proj,cand,cfg) then
+                    seenSeed[cand.id]=true
+                    seeds[#seeds+1]=cand
+                end
+            end
+        end
+    end
+    if #seeds==0 then return {} end
+    local group=M.collectGroup(seeds,candidates,context,cfg)
+    local blast=blastOf(proj)
+    local out={}
+    for _,m in ipairs(group) do
+        out[#out+1]={id=m.id,wakeTick=tick+cfg.reactionTicks,turnHostile=(m.ea==128),reason='projectile',
+            clue=proj.origin,blast=blast}
+    end
+    return out
+end
+
+local function hasUsableUses(item)
+    if type(item)~='table' then return false end
+    if number(item.uses) then return item.uses>0 end
+    if type(item.uses)=='table' then
+        for _,u in ipairs(item.uses) do if number(u) and u>0 then return true end end
+        return false
+    end
+    return true
+end
+
+-- 3-tier honest survival reflex upon first-contact wake:
+-- dull: nothing; normal: own real prebuffs + defensive innate/potion (no dodge step);
+-- clever: own real prebuffs + defensive innate/potion + at most 1 radial step out of AoE blast.
+function M.defensiveReflex(actor,items,innates,blast,custom)
+    if type(actor)~='table' or actor.wit=='dull' then
+        return {prebuff=false,action=nil,step=nil}
+    end
+    local cfg=config(custom)
+    local action=nil
+    if actor.casting~=true and actor.family~='mage' and actor.family~='priest' then
+        local readyInnates={}
+        for _,row in ipairs(list(innates)) do
+            if type(row)=='string' then readyInnates[upper(row)]=true
+            elseif type(row)=='table' and (not number(row.ready) or row.ready>0) then
+                readyInnates[upper(row.resref)]=true
+            end
+        end
+        for _,res in ipairs(M.RAGE_INNATES) do
+            if readyInnates[res] then
+                action={kind='innate',resref=res}
+                break
+            end
+        end
+        if not action then
+            local carried={}
+            for _,it in ipairs(list(items)) do
+                if type(it)=='string' then carried[upper(it)]=true
+                elseif type(it)=='table' and hasUsableUses(it) then
+                    carried[upper(it.resref)]=true
+                end
+            end
+            local isFire=type(blast)=='table' and blast.fire==true
+            for _,group in ipairs(M.POTION_GROUPS) do
+                if not group.fireOnly or isFire then
+                    for _,res in ipairs(group.resrefs) do
+                        if carried[res] then
+                            action={kind='potion',resref=res}
+                            break
+                        end
+                    end
+                    if action then break end
+                end
+            end
+        end
+    end
+    local step=nil
+    local canStep=(actor.wit=='clever') and (actor.group==nil or actor.group=='high')
+    if canStep and actor.casting~=true and not action and type(blast)=='table' then
+        local radius=number(blast.radius) and blast.radius or 0
+        if radius>0 and number(actor.x) and number(actor.y) and number(blast.x) and number(blast.y) then
+            local dx=actor.x-blast.x
+            local dy=(actor.y-blast.y)*4/3
+            local d=math.sqrt(dx*dx+dy*dy)
+            local want=radius+cfg.stepMargin
+            if d<want and (want-d)<=cfg.maxStepWalk then
+                local ux,uy=-1,0
+                if d>=1e-3 then ux,uy=dx/d,dy/d end
+                step={
+                    x=math.max(0,math.floor(blast.x+ux*want+0.5)),
+                    y=math.max(0,math.floor((blast.y*4/3+uy*want)*3/4+0.5)),
+                }
+            end
+        end
+    end
+    return {prebuff=true,action=action,step=step}
+end
+
+return M
+end
 factories["adapters.eeex.resources"]=function(require)
 -- In-game twin of tools/ie_resources.py: the same SPL, ITM, EFF, PRO and CRE records, read from the
 -- engine's resource table through EEex (Fetch, then Demand, as EEex_Resource_Demand does; CRes
@@ -15492,6 +15846,23 @@ function M.new(g,options)
         s.searched,s.clues,s.hits,s.called,s.ambushTick={},{},{},nil,nil
     end
 
+    -- An immediate off-screen ambush clue recorded at first contact so an awakened creature hunts
+    -- toward the caster even through fog of war or smoke.
+    function seeker:alertClue(id,clue,tick)
+        local s=state(id)
+        s.fought=tick
+        if s.gaveUp and tick>s.gaveUp then s.gaveUp,s.since=nil,nil end
+        if type(clue)=='table' and type(clue.x)=='number' and type(clue.y)=='number' then
+            local attacker=type(clue.id)=='number' and clue.id or 0
+            s.hits[attacker]={kind='hit',id=attacker,x=clue.x,y=clue.y,tick=tick,near=false}
+            counts.hitClues=counts.hitClues+1
+        end
+    end
+    function seeker:hasFought(id)
+        local s=states[id]
+        return s~=nil and s.fought~=nil
+    end
+
     -- Whether two creatures stand in the same area.
     local function together(a,b)
         local ok,same=pcall(function()
@@ -15706,7 +16077,8 @@ function M.new(g,options)
     -- is held from here), or nil and why its own life goes on ('no-clue', 'given-up'). m: its profile;
     -- rows and carried: what it has ready (adapters/eeex/choice.lua's book); zoneAt(p): whether a spot
     -- lies in a danger zone, where no search walks or jumps; orders: its designer's orders.
-    function seeker:decide(sprite,frame,tick,family,m,rows,carried,zoneAt,orders)
+    function seeker:decide(sprite,frame,tick,family,m,rows,carried,zoneAt,orders,zoneCrosses)
+        local crosses=type(zoneCrosses)=='function' and zoneCrosses or zoneAt
         local self=frame.self
         local id=self.id
         local s=state(id)
@@ -15756,21 +16128,33 @@ function M.new(g,options)
             return nil,why
         end
         if d.gaveUp then giveUp(s,id,tick,newest and 'patience' or 'no-clue') end
-        if (d.kind=='search' or d.kind=='teleport' or d.kind=='guard') and type(zoneAt)=='function' then
-            if zoneAt(d.toward or d.point) then
-                -- A guard's place in a danger zone: it looks out where it is.
+        if d.kind=='teleport' then
+            if type(zoneAt)=='function' then
+                if zoneAt(d.toward) then
+                    -- The spot itself lies in a danger zone: count it as searched.
+                    d={kind='look',key=d.key,searched=d.key,zone=true}
+                elseif zoneAt(d.point) then
+                    -- A jump that would land in a danger zone short of its spot: walk when safe.
+                    if type(crosses)=='function' and crosses(d.toward) then
+                        d={kind='look',key=d.key,searched=d.key,zone=true}
+                    else
+                        d={kind='search',point=d.toward,clue=d.clue,target=d.target,key=d.key}
+                    end
+                end
+            end
+        elseif (d.kind=='search' or d.kind=='guard') and type(crosses)=='function' then
+            if crosses(d.toward or d.point) then
+                -- A guard's place or walk that enters a danger zone: look out where it is.
                 if d.kind=='guard' then d.kind,d.point,d.zone='look',nil,true
                 else d={kind='look',key=d.key,searched=d.key,zone=true} end
-            elseif d.kind=='teleport' and zoneAt(d.point) then
-                -- A jump that would land in a danger zone short of its spot: the creature walks there.
-                d={kind='search',point=d.toward,clue=d.clue,target=d.target,key=d.key}
             end
-        elseif d.kind=='door' and type(zoneAt)=='function' then
-            if d.toward and zoneAt(d.toward) then
+        elseif d.kind=='door' and type(crosses)=='function' then
+            if d.toward and crosses(d.toward) then
                 -- A spot in a danger zone counts as searched, door or not.
                 d={kind='look',key=d.key,searched=d.key,zone=true}
-            elseif zoneAt(d.point) or (d.behind and zoneAt(d.behind)) then
-                -- A door it would open or look behind from inside a danger zone: left for now.
+            elseif (type(zoneAt)=='function' and (zoneAt(d.point) or (d.behind and zoneAt(d.behind))))
+                or crosses(d.point) or (d.behind and crosses(d.behind)) then
+                -- A door it would open or look behind from inside or across a danger zone: left for now.
                 s.doors[d.door]=tick
                 d={kind='look',key=d.key,searched=d.searched,zone=true}
             end
@@ -16396,6 +16780,7 @@ local prebuff=require('combat-intent.prebuff')
 local contingency=require('combat-intent.contingency')
 local rngs=require('kernel.rng')
 local M={}
+M.firstcontact=require('combat-intent.firstcontact')
 -- Every family a hook asks for (kernel/hook.lua): the ones api:setFamilies takes. The engine takes
 -- the rounds of all of them (F1e, 2026-10-26: fighters and monsters as well as mages and priests).
 local FAMILIES={}
@@ -16860,14 +17245,20 @@ function M.new(g,options)
     local companions,companionCount={},0
     -- Shared opener / native preparation state table (kept in one table so decide stays within Lua 5.1's 60-upvalue limit).
     local opener={done={},doneCount=0,longDone={},longCount=0,shortDone={},shortCount=0,
-        loadouts={},loadoutCount=0,ctgFired={},chainFired={},seqSpent={},nativeAura={}}
+        loadouts={},loadoutCount=0,ctgFired={},chainFired={},seqSpent={},nativeAura={},
+        firstContactSealed={}}
+    function opener.sealFirstContact(sprite,id)
+        opener.firstContactSealed[id]=true
+        local setInt=rawget(g,'EEex_Sprite_SetLocalInt')
+        if sprite and type(setInt)=='function' then pcall(setInt,sprite,'BGSE_FC',1) end
+    end
     local counts={companions=0,fightPrebuffs=0,longPrebuffs=0,nativePrebuffs=0,contingencies=0,chains=0,nativeSequencers=0,openerSteps=0,talkHolds=0,talkExtras=0,preps=0,prepHolds=0,kept=0,cut=0,waits=0,marked=0,escapes=0,escaped=0,unescaped=0,zoneFailures=0,stayed=0,left=0,pains=0,witFailures=0,decisions=0,claims=0,declines=0,performed=0,skipped=0,started=0,lost=0,interrupted=0,
         hits=0,misses=0,errors=0,holds=0,frozen=0,marks=0,markFailures=0,defences=0,guarded=0,unguarded=0,
         guardFailures=0,openers=0,touches=0,strikes=0,strikeHits=0,strikeMisses=0,arms=0,attacks=0,attackHits=0,stuck=0,
         weaponFailures=0,releases=0,heals=0,cures=0,potions=0,cared=0,uncared=0,summons=0,conjured=0,
         unconjured=0,removals=0,stripped=0,unstripped=0,wardFailures=0,revealed=0,unrevealed=0,landed=0,unlanded=0,
         jumps=0,debuffs=0,switches=0,kites=0,kited=0,flanks=0,flanked=0,replaced=0,positions=0,positioned=0,readies=0,
-        fightFailures=0,blocked=0,detours=0}
+        firstContacts=0,fightFailures=0,blocked=0,detours=0}
     local reasons={}
     local log,nextRow,size={},1,0
     local root,sink,lastError,markError,guardError,weaponError,wardError,zoneError,witError,tableError,fightError
@@ -16911,7 +17302,7 @@ function M.new(g,options)
             if mindCount>=M.cacheLimit then minds,mindCount={},0 end
             mindCount=mindCount+1
         end
-        minds[sprite.m_id]={key=key,mind=made}
+        minds[sprite.m_id]={key=key,mind=made,group=w.group}
         record({kind='wit',tick=now(),member=sprite.m_id,resref=c.resref,family=family,step=w.step,danger=w.danger,
             int=w.int,wis=w.wis,from=w.from,group=w.group,race=c.race,difficulty=c.difficulty,best=made.best})
         return made
@@ -18189,7 +18580,12 @@ function M.new(g,options)
             return {own=true,response='Hide()',kind='hide',skill=h.skill,wit=h.wit,tactical=h.tactical,ordered=h.ordered}
         end
         local raw=zoneList(sprite,tick)
-        local d,why=seeker:decide(sprite,frame,tick,family,m,rows,carried,function(p) return inZone(raw,p.x,p.y) end,own)
+        local zList=#raw>0 and zonesFor(frame,raw) or {}
+        if #zList>0 then ready(sprite,frame,zList);rage(sprite,frame.self) end
+        local zInput=#zList>0 and {tick=tick,family=family,frame=frame,zones=zList,mind=m} or nil
+        local function pointBlocked(p) return zInput~=nil and zones.blocksPoint(zInput,p) end
+        local function walkBlocked(p) return zInput~=nil and zones.blocksWalk(zInput,p) end
+        local d,why=seeker:decide(sprite,frame,tick,family,m,rows,carried,pointBlocked,own,walkBlocked)
         if not d then return decline(why=='given-up' and 'given-up' or 'no-enemy') end
         if director then director:release(id,tick) end
         if d.kind=='look' then return still() end
@@ -18773,7 +19169,7 @@ function M.new(g,options)
             spells=fired,target=enemySprite and enemySprite.m_id or nil,instant=true})
         return true
     end
-    function opener.checkContingencies(sprite,id,family,tick)
+    function opener.checkContingencies(sprite,id,family,tick,threatened)
         if not nativeContingencies() then return false end
         if opener.ctgFired[id] and opener.chainFired[id] then return false end
         local resref=text(sprite.m_resref:get())
@@ -18781,9 +19177,11 @@ function M.new(g,options)
         local loadout=opener.ensureLoadout(sprite,id,orderBook[resref],area)
         if not loadout or (not loadout.contingency and not loadout.chain) then return false end
         local frame=sense.frame(g,sprite,tick,false,readings)
-        -- Guardrail #1: strictly require alive (HP > 0) and evil side with perceived enemies; a one-shot
-        -- blow to 0 HP never triggers a threshold contingency!
-        if not frame or sense.side(frame.self.ea)~='evil' or not targeting.alive(frame.self) or #frame.enemies==0 then
+        -- Guardrail #1: strictly require alive (HP > 0) and evil side with perceived enemies (or
+        -- off-screen first-contact threat for self-only contingencies); a one-shot blow to 0 HP
+        -- never triggers a threshold contingency!
+        if not frame or sense.side(frame.self.ea)~='evil' or not targeting.alive(frame.self) or
+            (#frame.enemies==0 and threatened~=true) then
             return false
         end
         local cs=casterState(sprite,tick)
@@ -18798,8 +19196,8 @@ function M.new(g,options)
             local d=targeting.distance(frame.self,e)
             if d<nearDist then nearDist=d end
         end
-        local state={alive=true,enemiesSeen=#frame.enemies,hpPct=hpPct,nearestEnemyDist=nearDist,
-            skins=skins,weaponWard=weaponWard}
+        local state={alive=true,enemiesSeen=#frame.enemies>0 and #frame.enemies or 1,hpPct=hpPct,
+            nearestEnemyDist=nearDist,skins=skins,weaponWard=weaponWard}
         local anyFired=false
         if loadout.chain and not opener.chainFired[id] and g.EEex_Sprite_GetLocalInt(sprite,'chaincontingencyfired')==0 then
             if contingency.shouldTrigger(loadout.chain,state,contingencyConfig) then
@@ -18808,7 +19206,7 @@ function M.new(g,options)
                     if sub.delivery=='enemy' then needsEnemy=true;break end
                 end
                 local enemySprite=needsEnemy and pickContingencyEnemy(frame,id,tick) or nil
-                if not needsEnemy or enemySprite then
+                if (#frame.enemies>0 and not needsEnemy) or (not needsEnemy and threatened==true) or (#frame.enemies>0 and enemySprite) then
                     opener.chainFired[id]=true
                     g.EEex_Sprite_SetLocalInt(sprite,'chaincontingencyfired',1)
                     if fireContingencyEntry(sprite,id,family,resref,loadout.chain,enemySprite,tick) then
@@ -18827,7 +19225,7 @@ function M.new(g,options)
             if contingency.shouldTrigger(loadout.contingency,state,contingencyConfig) then
                 local needsEnemy=loadout.contingency.spells[1] and loadout.contingency.spells[1].delivery=='enemy'
                 local enemySprite=needsEnemy and pickContingencyEnemy(frame,id,tick) or nil
-                if not needsEnemy or enemySprite then
+                if (#frame.enemies>0 and not needsEnemy) or (not needsEnemy and threatened==true) or (#frame.enemies>0 and enemySprite) then
                     opener.ctgFired[id]=true
                     g.EEex_Sprite_SetLocalInt(sprite,'ContingencyFired',1)
                     if fireContingencyEntry(sprite,id,family,resref,loadout.contingency,enemySprite,tick) then
@@ -19010,6 +19408,7 @@ function M.new(g,options)
                 return seek(sprite,frame,id,tick,family,rows,carried,mindFor(sprite,family))
             end
         else
+            opener.sealFirstContact(sprite,id)
             seeker:fight(sprite,frame,tick,orderBook[text(sprite.m_resref:get())])
             hider:fight(id)
             local pb=opener.fightPrebuff(sprite,frame,id,family,orderBook[text(sprite.m_resref:get())],tick)
@@ -19614,6 +20013,7 @@ function M.new(g,options)
             end
             local resref=text(sprite.m_resref:get())
             if event=='start' then
+                opener.sealFirstContact(sprite,id)
                 local own=orderBook[resref]
                 state.prior=g.EEex_Sprite_GetLocalInt(sprite,M.offscreen)
                 local preview=type(own)=='table' and extrasList(sprite,own.talkPrep,own.talkFrom,false) or {}
@@ -19705,6 +20105,105 @@ function M.new(g,options)
         if ok then return result==true end
         zoneFailed('zone-guard',result)
         return false
+    end
+    function api:hasFirstContactSeal(sprite,id)
+        if opener.firstContactSealed[id]==true or seeker:hasFought(id) then return true end
+        local getInt=sprite and rawget(g,'EEex_Sprite_GetLocalInt')
+        if type(getInt)=='function' then
+            local ok,val=pcall(getInt,sprite,'BGSE_FC')
+            if ok and type(val)=='number' and val>=1 then
+                opener.firstContactSealed[id]=true
+                return true
+            end
+        end
+        return false
+    end
+    function api:cancelTalkWait(id,tick)
+        local had=talks[id]
+        if type(had)~='table' then
+            if talkCount>=M.cacheLimit then talks,talkCount={},0 end
+            talkCount=talkCount+1
+        end
+        talks[id]={phase='done',since=type(tick)=='number' and tick or 0,passes=1}
+    end
+    function api:firstContactWake(sprite,family,wake,tick)
+        if not sprite or type(wake)~='table' then return false end
+        local id=sprite.m_id
+        if type(id)~='number' then return false end
+        opener.sealFirstContact(sprite,id)
+        if wake.turnHostile then api:cancelTalkWait(id,tick) end
+        if wake.clue then seeker:alertClue(id,wake.clue,tick) end
+        waits[id]=nil
+        seeker:stop(id,tick,'ambush')
+        hider:stop(id)
+        local resref=text(sprite.m_resref:get())
+        local area=sprite.m_pArea and text(sprite.m_pArea.m_resref:get()) or nil
+        local okFrame,frame=pcall(sense.frame,g,sprite,tick,false,readings)
+        if not okFrame or type(frame)~='table' then
+            frame={area=area,self={id=id,x=sprite.m_pos.x,y=sprite.m_pos.y},enemies={},allies={}}
+        end
+        local m=mindFor(sprite,family)
+        local witGroup=minds[id] and minds[id].group or nil
+        local casting=sprite.m_curAction and targeting.CASTS[sprite.m_curAction.m_actionID]==true or false
+        local innates,carried={},{}
+        local okBook,rows,itemsList=pcall(book,sprite)
+        if okBook and type(rows)=='table' then
+            for _,r in ipairs(rows) do
+                if type(r)=='table' and r.list=='innate' and (r.ready or 0)>0 then
+                    innates[#innates+1]=r
+                end
+            end
+            for _,it in ipairs(type(itemsList)=='table' and itemsList or {}) do
+                local uses=type(it.abilities)=='table' and it.abilities[1] and it.abilities[1].uses
+                carried[#carried+1]={resref=it.resref,uses=uses}
+            end
+        end
+        local reflex=M.firstcontact.defensiveReflex({x=sprite.m_pos.x,y=sprite.m_pos.y,wit=m.wit,group=witGroup,family=family,
+            casting=casting},carried,innates,wake.blast)
+        local prebuffed,queuedAction,queuedStep=false,nil,nil
+        if reflex.prebuff then
+            local pb=opener.fightPrebuff(sprite,frame,id,family,orderBook[resref],tick)
+            if pb and pb.queued then
+                for _,line in ipairs(pb.queued) do
+                    if type(g.EEex_Action_QueueResponseStringOnAIBase)=='function' then
+                        pcall(g.EEex_Action_QueueResponseStringOnAIBase,line,sprite)
+                    end
+                end
+                prebuffed=true
+            elseif pb and pb.instant then
+                prebuffed=true
+            end
+            if not frozen(id) and opener.checkContingencies(sprite,id,family,tick,true) then
+                prebuffed=true
+            end
+        end
+        local actionId=sprite.m_curAction and sprite.m_curAction.m_actionID or 0
+        if actionId==0 and type(g.EEex_Action_QueueResponseStringOnAIBase)=='function' then
+            if reflex.action then
+                local line
+                if reflex.action.kind=='innate' then
+                    line=('SpellRES("%s",Myself)'):format(reflex.action.resref)
+                elseif reflex.action.kind=='potion' then
+                    line=('UseItem("%s",Myself)'):format(reflex.action.resref)
+                end
+                if line then
+                    pcall(g.EEex_Action_QueueResponseStringOnAIBase,line,sprite)
+                    queuedAction=reflex.action.resref
+                end
+            elseif reflex.step then
+                local pt=walkable(sprite,{kind='escape',point=reflex.step,zones=wake.blast and {wake.blast} or {}})
+                    or reflex.step
+                if pt and whole(pt.x) and whole(pt.y) then
+                    local line=('MoveToPoint([%d.%d])'):format(pt.x,pt.y)
+                    pcall(g.EEex_Action_QueueResponseStringOnAIBase,line,sprite)
+                    queuedStep=pt
+                end
+            end
+        end
+        counts.firstContacts=counts.firstContacts+1
+        record({kind='first-contact',tick=tick,member=id,resref=resref,family=family,reason=wake.reason,
+            hostile=wake.turnHostile or nil,wit=m.wit,prebuff=prebuffed or nil,action=queuedAction,step=queuedStep})
+        return true
     end
     function api:attach(r) root=r end
     function api:setSink(fn) assert(fn==nil or type(fn)=='function');sink=fn end
@@ -19798,6 +20297,7 @@ function M.new(g,options)
         opener.shortDone,opener.shortCount={},0
         opener.loadouts,opener.loadoutCount={},0
         opener.ctgFired,opener.chainFired,opener.seqSpent,opener.nativeAura={},{},{},{}
+        opener.firstContactSealed={}
         justPrebuffed={}
         companions,companionCount={},0
         outside,outsideCount={},0
@@ -20246,7 +20746,8 @@ function M.settings(g)
     local families={}
     for family,key in pairs(M.keys) do families[family]=ini(g,key)~=0 end
     return {enabled=ini(g,'Enabled')~=0,families=families,others=ini(g,'Others')~=0,
-        ambushes=ini(g,'Ambushes')~=0,respawns=ini(g,'Respawns')~=0}
+        ambushes=ini(g,'Ambushes')~=0,respawns=ini(g,'Respawns')~=0,
+        firstContact=ini(g,'FirstContact')~=0}
 end
 local function store(g,key,value)
     local set=rawget(g,'Infinity_SetINIValue')
@@ -20676,15 +21177,21 @@ function M.install(g,options)
             if type(current)=='table' and current.respawn and type(current.respawn.onDestroyed)=='function' then
                 pcall(current.respawn.onDestroyed,current.respawn)
             end
+            if type(current)=='table' and current.firstContact and type(current.firstContact.onDestroyed)=='function' then
+                pcall(current.firstContact.onDestroyed,current.firstContact)
+            end
         end)
         root.listening=true
     end
-    -- Every sprite's action start reaches the current director; EEex keeps listeners for the
-    -- whole session, so this one is added once and finds the current root each time.
-    if director and not root.watching and type(rawget(g,'EEex_Action_AddSpriteStartedActionListener'))=='function' then
+    -- Every sprite's action start reaches the current director and first-contact watcher; EEex keeps
+    -- listeners for the whole session, so this one is added once and finds the current root each time.
+    if (director or options.firstContact) and not root.watching and type(rawget(g,'EEex_Action_AddSpriteStartedActionListener'))=='function' then
         g.EEex_Action_AddSpriteStartedActionListener(function(sprite,action)
             local current=rawget(g,'BGSE')
             if type(current)=='table' and current.director then current.director:onStarted(sprite,action) end
+            if type(current)=='table' and current.firstContact and type(current.firstContact.onStarted)=='function' then
+                pcall(current.firstContact.onStarted,current.firstContact,sprite,action)
+            end
         end)
         root.watching=true
     end
@@ -22222,6 +22729,666 @@ end
 
 return M
 end
+factories["adapters.eeex.firstcontact"]=function(require)
+-- EEex side of Challenge Mode #15 Phase 1: Off-Screen First-Contact Survival AI.
+-- Watches good-side cast starts (chorus windup) and live in-flight offensive projectiles
+-- (448 px LoS sight), wakes threatened unsealed groups once (Permanent First-Contact Seal),
+-- turns ambushed hooked neutrals hostile under 5 strict safety gates, and triggers honest
+-- pre-impact survival reflexes via choice:firstContactWake.
+local hook=require('adapters.eeex.hook')
+local sense=require('adapters.eeex.sense')
+local resources=require('adapters.eeex.resources')
+local spells=require('combat-intent.spells')
+local targeting=require('combat-intent.targeting')
+local doorReader=require('adapters.eeex.doors')
+local firstcontact=require('combat-intent.firstcontact')
+local M={}
+
+M.GOOD_CUTOFF=30
+M.DEAD_STATE_MASK=0xFC0
+M.DEFAULT_RADIUS=160
+M.WATCH_SPAN=90
+M.MAX_ACTIVE=64
+M.CAST_ACTIONS={[31]=true,[95]=true,[113]=true,[114]=true,[181]=true,[191]=true,[192]=true,[337]=true}
+M.ITEM_ACTIONS={[34]=true,[97]=true}
+M.MIN_HP_OP=208
+
+local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
+local function clean(raw)
+    if type(raw)~='string' then return '' end
+    return ((raw:match('^[^%z]*') or ''):gsub(' +$','')):upper()
+end
+
+local function readText(field)
+    if field==nil then return '' end
+    local ok,raw=pcall(function() return field:get() end)
+    if not ok or type(raw)~='string' then
+        ok,raw=pcall(function() return field.m_pchData:get() end)
+    end
+    return ok and clean(raw) or ''
+end
+
+local function iterateList(g,list,fn)
+    if not list then return end
+    local iter=rawget(g,'EEex_Utility_IterateCPtrList')
+    if type(iter)=='function' then
+        pcall(iter,list,fn)
+        return
+    end
+    if type(list)=='table' then
+        for _,v in ipairs(list) do fn(v) end
+    end
+end
+
+local function currentTick(g,getRoot)
+    local root=type(getRoot)=='function' and getRoot() or rawget(g,'BGSE')
+    if type(root)=='table' and type(root.now)=='function' then
+        local ok,t=pcall(root.now)
+        if ok and number(t) then return t end
+    end
+    local ok,t=pcall(hook.gameTime,g)
+    if ok and number(t) then return t end
+    return nil
+end
+
+local function isAlive(g,sprite)
+    if not sprite then return false end
+    if sprite.m_active~=nil and sprite.m_active==0 then return false end
+    local state
+    local getState=rawget(g,'EEex_Sprite_GetState')
+    if type(getState)=='function' then
+        local ok,v=pcall(getState,sprite)
+        if ok and number(v) then state=v end
+    end
+    local stats=sprite.m_baseStats
+    if not number(state) then state=stats and stats.m_generalState end
+    if not number(state) then return false end
+    local band=rawget(g,'EEex_BAnd')
+    if type(band)=='function' then
+        if band(state,M.DEAD_STATE_MASK)~=0 then return false end
+    elseif math.floor(state/64)%64~=0 then
+        return false
+    end
+    local hp=stats and stats.m_hitPoints
+    return number(hp) and hp>0
+end
+
+local function spriteEA(sprite)
+    local okLive,ea=pcall(function() return sprite.m_liveTypeAI.m_EnemyAlly end)
+    if okLive and number(ea) then return ea end
+    local okType,ea2=pcall(function() return sprite.m_typeAI.m_EnemyAlly end)
+    if okType and number(ea2) then return ea2 end
+    return 0
+end
+
+local function inCutscene(g)
+    local ok,res=pcall(function()
+        local chitin=rawget(g,'EEex_EngineGlobal_CBaldurChitin')
+        if not chitin and rawget(g,'EngineGlobals') then chitin=g.EngineGlobals.g_pBaldurChitin end
+        local game=chitin and chitin.m_pObjectGame
+        if not game then return false end
+        if type(game.CutsceneModeActive)=='function' and game:CutsceneModeActive() then return true end
+        if number(game.m_inCutScene) and game.m_inCutScene~=0 then return true end
+        return false
+    end)
+    return ok and res==true
+end
+
+local function minHpOf(g,sprite)
+    local okStat,val=pcall(g.EEex_Sprite_GetStat,sprite,sense.stats.minHp)
+    if okStat and number(val) and val>0 then return val end
+    return 0
+end
+
+local function fireFlag(spell)
+    local dmg=type(spell)=='table' and type(spell.roles)=='table' and spell.roles.damage
+    local types=type(dmg)=='table' and dmg.types
+    return type(types)=='table' and number(types.fire) and types.fire>0 or false
+end
+
+local function radiusOf(spell)
+    local a=type(spell)=='table' and spell.area
+    return type(a)=='table' and number(a.radius) and a.radius or 0
+end
+
+local function currentArea(g)
+    local getArea=rawget(g,'EEex_Area_GetVisible')
+    if type(getArea)=='function' then
+        local ok,a=pcall(getArea)
+        if ok and a~=nil then return a end
+    end
+    local getter=rawget(g,'EEex_Sprite_GetInPortrait')
+    if type(getter)=='function' then
+        for i=0,5 do
+            local ok,sp=pcall(getter,i)
+            if ok and sp and sp.m_pArea~=nil then return sp.m_pArea end
+        end
+    end
+    return nil
+end
+
+-- Check whether a flat segment a -> b crosses a closed door's bounding box (blocking chorus earshot).
+local function segmentCrossesDoor(ax,ay,bx,by,box)
+    if type(box)~='table' then return false end
+    local x0,x1=math.min(tonumber(box.left) or 0,tonumber(box.right) or 0),math.max(tonumber(box.left) or 0,tonumber(box.right) or 0)
+    local y0,y1=math.min(tonumber(box.top) or 0,tonumber(box.bottom) or 0),math.max(tonumber(box.top) or 0,tonumber(box.bottom) or 0)
+    if x1<=x0 and y1<=y0 then return false end
+    for step=1,8 do
+        local t=step/9
+        local x=ax+(bx-ax)*t
+        local y=ay+(by-ay)*t
+        if x>=x0-16 and x<=x1+16 and y>=y0-16 and y<=y1+16 then return true end
+    end
+    return false
+end
+
+function M.new(g,options)
+    options=options or {}
+    local enabled=options.enabled~=false
+    local choice=options.choice
+    local getRoot=options.getRoot
+    local reader=options.reader or resources.new(g)
+    local config=options.config
+    local activeCasts,activeProjectiles,pendingWakes={},{},{}
+    local spellCache,itemCache={},{}
+    local watchUntilTick,lastStepTick=-1,nil
+    local mutatorName='BGSE_FirstContactMutator'
+    local counts={casts=0,projectiles=0,wakes=0,chorusWakes=0,projectileWakes=0,neutralsTurned=0,errors=0}
+    local adapter={}
+
+    local function classifySpell(resref,level)
+        resref=clean(resref)
+        if resref=='' then return nil end
+        level=math.max(1,number(level) and math.floor(level) or 1)
+        local key=resref..':'..level
+        if spellCache[key]==nil then
+            local rec=reader.get('SPL',resref)
+            local idx=rec and spells.abilityForLevel(rec,level)
+            spellCache[key]=idx and spells.classify(rec,idx,reader.lookup,{level=level}) or false
+        end
+        return spellCache[key] or nil
+    end
+
+    local function classifyItem(resref,abilityNum)
+        resref=clean(resref)
+        if resref=='' then return nil end
+        local abIdx=math.max(1,(number(abilityNum) and abilityNum or 0)+1)
+        local key=resref..':'..abIdx
+        if itemCache[key]==nil then
+            local rec=reader.get('ITM',resref)
+            itemCache[key]=rec and type(rec.abilities)=='table' and rec.abilities[abIdx] and
+                spells.classify(rec,abIdx,reader.lookup,{level=1}) or false
+        end
+        return itemCache[key] or nil
+    end
+
+    local function hookedFamily(sprite)
+        if not sprite then return nil end
+        local list=hook.stack(g,sprite)
+        local hookedTable=rawget(g,'BGSE_HOOKED')
+        if type(list)=='table' and type(hookedTable)=='table' then
+            local ownFound=false
+            for _,name in ipairs(list) do
+                local f=hookedTable[name]
+                if f and f~='auto' then return f end
+                if f=='auto' then ownFound=true end
+            end
+            if ownFound then
+                local okCls,cls=pcall(function() return sprite.m_typeAI.m_Class end)
+                return (okCls and hook.CLASS_FAMILY[cls]) or 'monster'
+            end
+        end
+        if type(sprite.m_hookedFamily)=='string' then return sprite.m_hookedFamily end
+        return nil
+    end
+
+    local function isSealed(sprite,id)
+        if choice and type(choice.hasFirstContactSeal)=='function' then
+            local ok,sealed=pcall(choice.hasFirstContactSeal,choice,sprite,id)
+            if ok and sealed==true then return true end
+        end
+        local getInt=rawget(g,'EEex_Sprite_GetLocalInt')
+        if type(getInt)=='function' then
+            local ok,val=pcall(getInt,sprite,'BGSE_FC')
+            if ok and number(val) and val>=1 then return true end
+        end
+        return false
+    end
+
+    local function areaKeyOf(sprite)
+        local ok,key=pcall(function() return sprite.m_pArea and readText(sprite.m_pArea.m_resref) end)
+        return ok and key or ''
+    end
+
+    local function castProjectile(obj)
+        local getType=rawget(g,'EEex_Projectile_GetType')
+        local types=rawget(g,'EEex_Projectile_Type')
+        if type(getType)=='function' and type(types)=='table' then
+            local okT,pType=pcall(getType,obj)
+            if not okT or pType==nil or pType==types.Unknown then return nil,false end
+            local isArea=(pType==types.CProjectileArea)
+            local castName=isArea and 'CProjectileArea' or 'CProjectile'
+            local p=type(g.EEex_CastUD)=='function' and g.EEex_CastUD(obj,castName) or obj
+            return p,isArea
+        end
+        if type(obj)~='table' or obj.m_pos==nil then return nil,false end
+        return obj,obj.m_explosionRange~=nil
+    end
+
+    local function registerProjectile(id,obj,areaRes,tick)
+        if not obj or activeProjectiles[id] then return end
+        local okData,info=pcall(function()
+            local p,isArea=castProjectile(obj)
+            if not p then return nil end
+            local reached=number(p.m_bReachedDestination) and p.m_bReachedDestination or 0
+            if reached~=0 then return nil end
+            local srcId=number(p.m_sourceId) and p.m_sourceId or -1
+            local srcObj=srcId>=0 and g.EEex_GameObject_Get(srcId) or nil
+            if not srcObj or not g.EEex_GameObject_IsSprite(srcObj,true) then return nil end
+            if spriteEA(srcObj)>M.GOOD_CUTOFF then return nil end
+            local resref=''
+            local offensive,fire,radius=false,false,0
+            local lvl=1
+            iterateList(g,p.m_effectList,function(e)
+                if resref=='' then resref=readText(e.m_sourceRes) end
+                if number(e.m_casterLevel) and e.m_casterLevel>lvl then lvl=e.m_casterLevel end
+            end)
+            local spl=resref~='' and (classifySpell(resref,lvl) or classifyItem(resref,0)) or nil
+            if spl then
+                offensive=firstcontact.isOffensiveSpell(spl)
+                fire=fireFlag(spl)
+                radius=radiusOf(spl)
+            else
+                -- Built-in or effect-only projectile: inspect effects directly for damage/disable opcodes.
+                iterateList(g,p.m_effectList,function(e)
+                    local op=number(e.m_effectId) and e.m_effectId or 0
+                    if op==12 or op==5 or op==24 or op==39 or op==45 or op==109 or op==128 or op==175 or op==209 then
+                        offensive=true
+                        if op==12 and number(e.m_dWFlags) and math.floor(e.m_dWFlags/0x80000)%2==1 then fire=true end
+                    end
+                end)
+            end
+            if not offensive then return nil end
+            local expR=(isArea and number(p.m_explosionRange)) and p.m_explosionRange or 0
+            if expR>radius then radius=expR end
+            return {
+                id=id,tick=tick,area=areaRes,offensive=true,fire=fire,radius=radius,
+                targetId=number(p.m_targetId) and p.m_targetId>=0 and p.m_targetId or nil,
+                origin={id=srcId,x=srcObj.m_pos.x,y=srcObj.m_pos.y},
+                pos={x=p.m_pos.x,y=p.m_pos.y},
+                dest=p.m_posDest and {x=p.m_posDest.x,y=p.m_posDest.y} or {x=p.m_pos.x,y=p.m_pos.y},
+            }
+        end)
+        if okData and info then
+            activeProjectiles[id]=info
+            counts.projectiles=counts.projectiles+1
+            if tick+M.WATCH_SPAN>watchUntilTick then watchUntilTick=tick+M.WATCH_SPAN end
+        end
+    end
+
+    local function installGlobalMutator()
+        local reg=rawget(g,'EEex_Projectile_RegisterGlobalMutator')
+        if type(reg)~='function' or rawget(g,'_BGSE_FirstContactMutatorInstalled') then return end
+        g[mutatorName]={
+            projectileMutator=function(context)
+                pcall(function()
+                    local root=type(getRoot)=='function' and getRoot() or rawget(g,'BGSE')
+                    local inst=type(root)=='table' and root.firstContact or nil
+                    if type(inst)=='table' and type(inst._onProjectileMutated)=='function' then
+                        inst._onProjectileMutated(context)
+                    end
+                end)
+            end
+        }
+        pcall(reg,mutatorName)
+        g._BGSE_FirstContactMutatorInstalled=true
+    end
+    installGlobalMutator()
+
+    function adapter._onProjectileMutated(context)
+        if not enabled or type(context)~='table' then return end
+        local ok=pcall(function()
+            local src=context.originatingSprite
+            if not src or spriteEA(src)>M.GOOD_CUTOFF then return end
+            local tick=currentTick(g,getRoot)
+            if not number(tick) then return end
+            if lastStepTick==tick then lastStepTick=nil end
+            if tick+M.WATCH_SPAN>watchUntilTick then watchUntilTick=tick+M.WATCH_SPAN end
+        end)
+        if not ok then counts.errors=counts.errors+1 end
+    end
+
+    local function onCastStart(sprite,action)
+        if not enabled or not sprite or not action then return end
+        if spriteEA(sprite)>M.GOOD_CUTOFF then return end
+        local aid=action.m_actionID
+        local isCast=M.CAST_ACTIONS[aid]==true
+        local isItem=M.ITEM_ACTIONS[aid]==true
+        if not isCast and not isItem then return end
+        local tick=currentTick(g,getRoot)
+        if not number(tick) then return end
+        local areaRes=areaKeyOf(sprite)
+        local resref=sense.spellOf(action) or ''
+        local classified
+        if isCast then
+            local lvl=1
+            if type(g.EEex_Sprite_GetCasterLevelForSpell)=='function' and resref~='' then
+                local okL,l=pcall(g.EEex_Sprite_GetCasterLevelForSpell,sprite,resref,false)
+                if okL and number(l) then lvl=l end
+            end
+            classified=classifySpell(resref,lvl)
+        else
+            if resref=='' and number(action.m_specificID) and action.m_specificID>=0 then
+                local okIt,itemRes=pcall(function()
+                    local item=sprite.m_equipment.m_items:get(action.m_specificID)
+                    return item and readText(item.cResRef) or ''
+                end)
+                if okIt and type(itemRes)=='string' then resref=itemRes end
+            end
+            local ab=number(action.m_specificID2) and action.m_specificID2 or 0
+            classified=classifyItem(resref,ab)
+        end
+        if not classified or not firstcontact.isOffensiveSpell(classified) then return end
+        local targetId=action.m_acteeID and number(action.m_acteeID.m_Instance) and action.m_acteeID.m_Instance>=0 and
+            action.m_acteeID.m_Instance or nil
+        local dest=action.m_dest and number(action.m_dest.x) and number(action.m_dest.y) and
+            {x=action.m_dest.x,y=action.m_dest.y} or nil
+        if not dest and targetId then
+            local tObj=g.EEex_GameObject_Get(targetId)
+            if tObj and tObj.m_pos then dest={x=tObj.m_pos.x,y=tObj.m_pos.y} end
+        end
+        if not dest and not targetId then return end
+        if lastStepTick==tick then lastStepTick=nil end
+        watchUntilTick=math.max(watchUntilTick,tick+M.WATCH_SPAN)
+        if #activeCasts>=M.MAX_ACTIVE then table.remove(activeCasts,1) end
+        counts.casts=counts.casts+1
+        activeCasts[#activeCasts+1]={
+            casterId=sprite.m_id,tick=tick,area=areaRes,resref=resref,offensive=true,
+            fire=fireFlag(classified),radius=radiusOf(classified),targetId=targetId,dest=dest,
+            origin={id=sprite.m_id,x=sprite.m_pos.x,y=sprite.m_pos.y},
+        }
+    end
+
+    function adapter:onStarted(sprite,action)
+        local ok,err=pcall(onCastStart,sprite,action)
+        if not ok then counts.errors=counts.errors+1 end
+    end
+
+    local function collectCandidates(area,areaRes,center,maxDist,extraQueryPos,extraDist)
+        local map={}
+        local function addSprite(obj,seesProj)
+            if not obj or not isAlive(g,obj) then return end
+            local id=obj.m_id
+            if not number(id) then return end
+            local ea=spriteEA(obj)
+            if not (ea==128 or (ea>=200 and ea~=254)) then return end
+            local entry=map[id]
+            if not entry then
+                local family=hookedFamily(obj)
+                local sealed=isSealed(obj,id)
+                local minHp=minHpOf(g,obj)
+                entry={id=id,sprite=obj,ea=ea,alive=true,hooked=family~=nil,family=family,sealed=sealed,
+                    minHp=minHp,x=obj.m_pos.x,y=obj.m_pos.y,seesProjectile=seesProj==true and true or false}
+                map[id]=entry
+            elseif seesProj==true then
+                entry.seesProjectile=true
+            end
+        end
+        local query=rawget(g,'EEex_Area_ForAllOfTypeStringInRange')
+        if type(query)=='function' and area~=nil then
+            if extraQueryPos then
+                pcall(query,area,math.floor(extraQueryPos.x+0.5),math.floor(extraQueryPos.y+0.5),'[ANYONE]',extraDist,
+                    function(obj) if g.EEex_GameObject_IsSprite(obj,false) then addSprite(obj,true) end end,1,0)
+            end
+            if center then
+                pcall(query,area,math.floor(center.x+0.5),math.floor(center.y+0.5),'[ANYONE]',maxDist,
+                    function(obj) if g.EEex_GameObject_IsSprite(obj,false) then addSprite(obj,nil) end end,0,0)
+            end
+        elseif area~=nil then
+            for _,listName in ipairs({'m_lVertSort','m_lVertSortBack'}) do
+                iterateList(g,area[listName],function(id)
+                    local obj=type(id)=='number' and g.EEex_GameObject_Get(id) or nil
+                    if obj and g.EEex_GameObject_IsSprite(obj,false) then
+                        local seesProj=nil
+                        if extraQueryPos then
+                            local losOk=sense.sees(g,obj,extraQueryPos.x,extraQueryPos.y)
+                            if losOk then seesProj=true else seesProj=false end
+                        end
+                        addSprite(obj,seesProj)
+                    end
+                end)
+            end
+        end
+        local list={}
+        for _,e in pairs(map) do list[#list+1]=e end
+        table.sort(list,function(a,b) return a.id<b.id end)
+        return map,list
+    end
+
+    local function hasHostileNear(area,dest,radius)
+        if not dest or not area then return false end
+        local r=math.max(0,number(radius) and radius or M.DEFAULT_RADIUS)+firstcontact.CONFIG.hostileNearMargin
+        local found=false
+        local query=rawget(g,'EEex_Area_ForAllOfTypeStringInRange')
+        if type(query)=='function' then
+            pcall(query,area,math.floor(dest.x+0.5),math.floor(dest.y+0.5),'[ENEMY]',r,function(obj)
+                if found or not obj then return end
+                if g.EEex_GameObject_IsSprite(obj,false) and isAlive(g,obj) then
+                    local ea=spriteEA(obj)
+                    if ea>=200 and ea~=254 then found=true end
+                end
+            end,0,0)
+            return found
+        end
+        for _,listName in ipairs({'m_lVertSort','m_lVertSortBack'}) do
+            iterateList(g,area[listName],function(id)
+                if found then return end
+                local obj=type(id)=='number' and g.EEex_GameObject_Get(id) or nil
+                if obj and g.EEex_GameObject_IsSprite(obj,false) and isAlive(g,obj) then
+                    local ea=spriteEA(obj)
+                    if ea>=200 and ea~=254 and targeting.distance(obj.m_pos,dest)<=r then found=true end
+                end
+            end)
+        end
+        return found
+    end
+
+    local function scheduleWakes(wakes,candMap)
+        for _,w in ipairs(wakes) do
+            local prev=pendingWakes[w.id]
+            if not prev or w.wakeTick<prev.wakeTick then
+                w.family=candMap[w.id] and candMap[w.id].family or nil
+                pendingWakes[w.id]=w
+            end
+        end
+    end
+
+    local function turnHostile(sprite)
+        local exec=rawget(g,'EEex_Action_ExecuteResponseStringOnAIBaseInstantly')
+        if type(exec)=='function' then
+            pcall(exec,'Enemy()',sprite)
+        end
+        if spriteEA(sprite)==128 then
+            pcall(function() if sprite.m_typeAI~=nil then sprite.m_typeAI.m_EnemyAlly=255 end end)
+            pcall(function() if sprite.m_liveTypeAI~=nil then sprite.m_liveTypeAI.m_EnemyAlly=255 end end)
+        end
+        counts.neutralsTurned=counts.neutralsTurned+1
+    end
+
+    local function hasFlight(area)
+        local fl=area and area.m_lVertSortFlight
+        if fl==nil then return false end
+        if number(fl.m_nCount) then return fl.m_nCount>0 end
+        return type(fl)=='table' and #fl>0
+    end
+
+    local function step(tick)
+        if not enabled then return end
+        local area=currentArea(g)
+        local flyingNow=hasFlight(area)
+        if not flyingNow and next(activeCasts)==nil and next(activeProjectiles)==nil and
+            next(pendingWakes)==nil and tick>watchUntilTick then
+            return
+        end
+        local cut=inCutscene(g)
+        local areaRes=area and readText(area.m_resref) or ''
+
+        -- Prune stale casts and check synchronized chorus windup.
+        local freshCasts={}
+        for _,c in ipairs(activeCasts) do
+            if tick>=c.tick and tick-c.tick<=firstcontact.CONFIG.chorusWindowTicks+15 then
+                freshCasts[#freshCasts+1]=c
+            end
+        end
+        activeCasts=freshCasts
+        if area and #activeCasts>=firstcontact.CONFIG.chorusCount then
+            local areaCasts={}
+            for _,c in ipairs(activeCasts) do
+                if c.area==areaRes or c.area=='' then areaCasts[#areaCasts+1]=c end
+            end
+            if #areaCasts>=firstcontact.CONFIG.chorusCount then
+                local center=areaCasts[1].dest or areaCasts[1].origin
+                local cMap,cands=collectCandidates(area,areaRes,center,
+                    firstcontact.CONFIG.chorusEarshot+firstcontact.CONFIG.groupRadius)
+                local okDoors,doorList=pcall(doorReader.read,g,area)
+                for _,c in ipairs(areaCasts) do
+                    c.doorBlocked=false
+                    if okDoors and type(doorList)=='table' and c.origin then
+                        local dst=c.dest or center
+                        for _,d in ipairs(doorList) do
+                            local doorBox=d.box or d.closedBox
+                            if not d.open and d.blocks~=false and segmentCrossesDoor(c.origin.x,c.origin.y,dst.x,dst.y,doorBox) then
+                                c.doorBlocked=true;break
+                            end
+                        end
+                    end
+                end
+                local ctx={cutscene=cut,hostileNearTarget=hasHostileNear(area,center,areaCasts[1].radius)}
+                local wakes=firstcontact.evaluateChorus(areaCasts,cands,ctx,tick,config)
+                scheduleWakes(wakes,cMap)
+            end
+        end
+
+        -- Scan flight list whenever anything is flying, and all area object lists inside the watch window.
+        if area then
+            local function scanList(listName)
+                iterateList(g,area[listName],function(id)
+                    if type(id)=='number' and not activeProjectiles[id] then
+                        local obj=g.EEex_GameObject_Get(id)
+                        if obj and not g.EEex_GameObject_IsSprite(obj,true) then
+                            registerProjectile(id,obj,areaRes,tick)
+                        end
+                    end
+                end)
+            end
+            if flyingNow then
+                scanList('m_lVertSortFlight')
+            end
+            if tick<=watchUntilTick then
+                for _,listName in ipairs(sense.areaLists) do
+                    if not (flyingNow and listName=='m_lVertSortFlight') then
+                        scanList(listName)
+                    end
+                end
+            end
+        end
+
+        -- Evaluate live flying projectiles for 448 px LoS perception.
+        for pid,p in pairs(activeProjectiles) do
+            local obj=type(pid)=='number' and g.EEex_GameObject_Get(pid) or nil
+            local stillFlying=true
+            if type(pid)=='number' then
+                if not obj then stillFlying=false
+                else
+                    local okPos=pcall(function()
+                        local cast=castProjectile(obj)
+                        if not cast then stillFlying=false;return end
+                        if number(cast.m_bReachedDestination) and cast.m_bReachedDestination~=0 then
+                            stillFlying=false;return
+                        end
+                        p.pos={x=cast.m_pos.x,y=cast.m_pos.y}
+                        if cast.m_posDest then p.dest={x=cast.m_posDest.x,y=cast.m_posDest.y} end
+                    end)
+                    if not okPos then stillFlying=false end
+                end
+            elseif tick-p.tick>M.WATCH_SPAN then
+                stillFlying=false
+            end
+            if not stillFlying then
+                activeProjectiles[pid]=nil
+            elseif area and (p.area==areaRes or p.area=='') then
+                local cMap,cands=collectCandidates(area,areaRes,p.dest or p.pos,
+                    math.max(p.radius or 0,M.DEFAULT_RADIUS)+firstcontact.CONFIG.groupRadius+64,
+                    p.pos,firstcontact.CONFIG.sightRange)
+                local ctx={cutscene=cut,hostileNearTarget=hasHostileNear(area,p.dest or p.pos,p.radius)}
+                local wakes=firstcontact.evaluateProjectile(p,cands,ctx,tick,config)
+                scheduleWakes(wakes,cMap)
+            end
+        end
+
+        -- Fire scheduled wakes once reaction delay (3 ticks = 0.2s) elapses.
+        local due={}
+        for id,w in pairs(pendingWakes) do
+            if tick>=w.wakeTick then due[#due+1]=w end
+        end
+        table.sort(due,function(a,b) return a.id<b.id end)
+        for _,w in ipairs(due) do
+            pendingWakes[w.id]=nil
+            local sprite=g.EEex_GameObject_Get(w.id)
+            if sprite and g.EEex_GameObject_IsSprite(sprite,false) and isAlive(g,sprite) and not cut and
+                not isSealed(sprite,w.id) then
+                local family=w.family or hookedFamily(sprite)
+                if family then
+                    if w.turnHostile and spriteEA(sprite)==128 then turnHostile(sprite) end
+                    if choice and type(choice.firstContactWake)=='function' then
+                        local okWake=pcall(choice.firstContactWake,choice,sprite,family,w,tick)
+                        if okWake then
+                            counts.wakes=counts.wakes+1
+                            if w.reason=='chorus' then counts.chorusWakes=counts.chorusWakes+1
+                            elseif w.reason=='projectile' then counts.projectileWakes=counts.projectileWakes+1 end
+                        else
+                            counts.errors=counts.errors+1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    function adapter:fastStep()
+        local tick=currentTick(g,getRoot)
+        if not number(tick) then return end
+        if tick==lastStepTick then return end
+        lastStepTick=tick
+        local ok=pcall(step,tick)
+        if not ok then counts.errors=counts.errors+1 end
+    end
+
+    function adapter:setEnabled(value)
+        assert(type(value)=='boolean')
+        enabled=value
+        if not value then activeCasts,activeProjectiles,pendingWakes,watchUntilTick,lastStepTick={},{},{},-1,nil end
+    end
+
+    function adapter:onDestroyed()
+        activeCasts,activeProjectiles,pendingWakes,watchUntilTick,lastStepTick={},{},{},-1,nil
+        spellCache,itemCache={},{}
+    end
+
+    function adapter:inspect()
+        local c={}
+        for k,v in pairs(counts) do c[k]=v end
+        local pc,wc=0,0
+        for _ in pairs(activeProjectiles) do pc=pc+1 end
+        for _ in pairs(pendingWakes) do wc=wc+1 end
+        return {enabled=enabled,activeCasts=#activeCasts,activeProjectiles=pc,pendingWakes=wc,counts=c}
+    end
+
+    return adapter
+end
+
+return M
+end
 factories["adapters.eeex.runtime"]=function(require)
 -- The installed runtime: the BCS handoff gate with the fight director and the engine's own
 -- choice attached. Without the director or the choice (either failed to start) the gate still
@@ -22233,6 +23400,7 @@ local choice=require('adapters.eeex.choice')
 local ui=require('adapters.eeex.ui')
 local arena=require('adapters.eeex.arena')
 local respawn=require('adapters.eeex.respawn')
+local firstcontact=require('adapters.eeex.firstcontact')
 local encounters=require('combat-intent.encounters')
 local M={}
 function M.install(g,options)
@@ -22274,12 +23442,22 @@ function M.install(g,options)
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end})
         if ok then respawnInstance=value end
     end
+    local firstContactInstance=options.firstContact
+    if firstContactInstance==nil then
+        local ok,value=pcall(firstcontact.new,g,{enabled=hook.ini(g,'FirstContact')~=0,
+            choice=own,getRoot=function() return rootRef end})
+        if ok then firstContactInstance=value end
+    end
+    options.firstContact=firstContactInstance
     local arenaInstance=options.arena
     if arenaInstance==nil then
         local ok,value=pcall(arena.new,g,{enabled=hook.ini(g,'ArenaLocks',challengeDefault)==1,
             locks=encounters.arenaLocks(),hookDestroyed=true,
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end,
-            onTick=function() if respawnInstance then respawnInstance:fastStep() end end,
+            onTick=function()
+                if respawnInstance then respawnInstance:fastStep() end
+                if firstContactInstance then firstContactInstance:fastStep() end
+            end,
             onInit=function() if respawnInstance then respawnInstance:invalidate() end end})
         if ok then arenaInstance=value end
     end
@@ -22288,6 +23466,7 @@ function M.install(g,options)
     root.ui=uiInstance
     root.arena=arenaInstance
     root.respawn=respawnInstance
+    root.firstContact=firstContactInstance
     function root.setDefensiveContingencies(value,persist)
         if own then own:setDefensiveContingencies(value) end
         if persist then hook.store(g,'DefensiveContingencies',value) end
@@ -22303,6 +23482,10 @@ function M.install(g,options)
     function root.setRespawns(value,persist)
         if respawnInstance then respawnInstance:setRespawnsEnabled(value) end
         if persist then hook.store(g,'Respawns',value) end
+    end
+    function root.setFirstContact(value,persist)
+        if firstContactInstance then firstContactInstance:setEnabled(value) end
+        if persist then hook.store(g,'FirstContact',value) end
     end
     local baseSetAmbushes=root.setAmbushes
     function root.setAmbushes(value,persist)
@@ -22328,6 +23511,7 @@ function M.install(g,options)
         if uiInstance then state.ui=uiInstance:inspect() end
         if arenaInstance then state.arena=arenaInstance:inspect() end
         if respawnInstance then state.respawn=respawnInstance:inspect() end
+        if firstContactInstance then state.firstContact=firstContactInstance:inspect() end
         return state
     end
     return root
