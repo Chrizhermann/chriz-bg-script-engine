@@ -40,10 +40,10 @@ groups=groups+1
 -- Mindless golems/skeletons are dull & painless; wolves are dull & feral with high survival danger.
 local golem=mind.wit({family='monster',general='UNDEAD',class='GOLEM_STONE',level=14,int=9,wis=9,difficulty=5})
 assert(golem.step=='dull' and golem.group=='mindless' and golem.painless==true and not golem.feral and near(golem.danger,0.5))
-local wolf=mind.wit({family='monster',general='ANIMAL',race='WOLF',level=3,int=16,wis=9,difficulty=3})
-assert(wolf.step=='dull' and wolf.group=='feral' and wolf.feral==true and not wolf.painless and near(wolf.danger,1.35))
-wolf=mind.wit({family='monster',general='ANIMAL',race='WOLF',level=3,int=16,wis=9,difficulty=5})
-assert(wolf.step=='dull' and wolf.feral==true and near(wolf.danger,1.5))
+local wolfCore=mind.wit({family='monster',general='ANIMAL',race='WOLF',level=3,int=16,wis=9,difficulty=3})
+assert(wolfCore.step=='dull' and wolfCore.group=='feral' and wolfCore.feral==true and not wolfCore.painless and near(wolfCore.danger,1.35))
+local wolf=mind.wit({family='monster',general='ANIMAL',race='WOLF',level=3,int=16,wis=9,difficulty=5})
+assert(wolf.step=='dull' and wolf.feral==true and wolf.score==wolfCore.score and wolf.int==wolfCore.int and near(wolf.danger,1.35))
 
 -- Lazy-stat humanoids (Bandit 12/12 Lv2, Hobgoblin 9/9 Lv1) stay normal even on Insane!
 local banditCore=mind.wit({family='fighter',race='HUMAN',level=2,int=12,wis=12,difficulty=3})

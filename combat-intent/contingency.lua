@@ -32,6 +32,7 @@ M.CONFIG={
     minDifficultyOffensiveChain=4,
     minDifficultySequencer=2,
     minDifficultyHighSequencer=3,
+    minDifficultyWardBroken=5,
 
     -- Standard wizard caster-level gates and spell-level caps.
     minor={minLevel=7,maxSpellLevel=2,slots=2,resref='BGSE#MS',callout='msq_fired'},
@@ -326,9 +327,20 @@ local function buildContingency(casterLevel,difficulty,entries,byResref,orders,a
         end
     end
     if not best then return nil end
+    local cond='emergency'
+    if difficulty>=(cfg.minDifficultyWardBroken or 5) then
+        for _,e in ipairs(entries) do
+            local p=type(e.spell)=='table' and type(e.spell.roles)=='table' and e.spell.roles.protection
+            local pk=type(p)=='table' and p.kinds or nil
+            if pk and (pk.stoneskin or pk.weapons) then
+                cond='ward-broken'
+                break
+            end
+        end
+    end
     return {
         kind='contingency',
-        condition='emergency',
+        condition=cond,
         callout=cfg.contingency.callout,
         spells={{resref=best.resref,spell=best.spell,delivery=M.deliveryOf(best.spell)}},
     }
@@ -501,6 +513,9 @@ function M.shouldTrigger(entry,state,config)
     if cond=='seen' then return true end
     if cond=='hp75' then return hpPct<=75 end
     if cond=='hp50' then return hpPct<=50 end
+    if cond=='ward-broken' then
+        return state.wardBroken==true or (state.hadWard==true and (tonumber(state.skins) or 0)<=0 and not state.weaponWard)
+    end
     if cond=='emergency' then
         if hpPct<=(cfg.hpEmergencyPct or 50) then return true end
         local near=tonumber(state.nearestEnemyDist)

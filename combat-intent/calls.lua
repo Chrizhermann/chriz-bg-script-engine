@@ -163,6 +163,19 @@ M.LINES={
         {key='seq_fired',text='Spell Sequencer - Fired'},
         {key='trg_fired',text='Spell Trigger - Fired'},
     },
+    LEADER_FOCUS={
+        {key='ldr_foc_1',text='Focus your attacks - bring that one down!'},
+        {key='ldr_foc_2',text='Press the exposed target - strike now!'},
+    },
+    LEADER_DEPUTY={
+        {key='ldr_dep_1',text='Command falls to me - hold the line!'},
+    },
+    LEADER_SPREAD={
+        {key='ldr_spr_1',text='Spread out - watch their spellfire!'},
+    },
+    LEADER_INTERRUPT={
+        {key='ldr_int_1',text='Disrupt that incantation!'},
+    },
 }
 
 local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
@@ -258,8 +271,15 @@ function M.new(customConfig)
     local lastLineByBucket={}
     local lastGlobalShoutTick=nil
     local lastTick=nil
-    local counts={calls=0,alerted=0,shouts=0,replies=0}
+    local counts={calls=0,alerted=0,shouts=0,replies=0,leaderCalls=0}
     local api={}
+
+    local LEADER_POOLS={
+        focus=M.LINES.LEADER_FOCUS,
+        deputy=M.LINES.LEADER_DEPUTY,
+        spread=M.LINES.LEADER_SPREAD,
+        interrupt=M.LINES.LEADER_INTERRUPT,
+    }
 
     local function reset()
         calledUntil,alertedUntil,hopOf,rootOf={},{},{},{}
@@ -374,6 +394,69 @@ function M.new(customConfig)
         end
 
         return {profile=profileName,root=root,alerted=alerted,shouts=shouts}
+    end
+
+    -- Tactical leader overhead callout ('focus', 'deputy', 'spread', 'interrupt') sharing the
+    -- per-root cooldown (45s) and minGlobalShoutGapSeconds budget with api:call.
+    function api:leaderCall(leader,kind,members,difficulty,tick,rng)
+        if type(leader)~='table' or leader.id==nil or not number(tick) then
+            return {profile='silent',recipients={},shouts={}}
+        end
+        if lastTick and tick<lastTick then reset() end
+        lastTick=tick
+        if leader.silenced==true or leader.disabled==true then
+            return {profile='silent',recipients={},shouts={}}
+        end
+        local profileName=M.profileOf(leader,leader.orders)
+        local prof=profiles[profileName] or profiles.silent
+        if profileName=='silent' or profileName=='pack' or not speaksWords(leader) then
+            return {profile=profileName,recipients={},shouts={}}
+        end
+        local pool=LEADER_POOLS[kind]
+        if not pool then
+            return {profile=profileName,recipients={},shouts={}}
+        end
+        local diff=clampDiff(difficulty)
+        local radius=(prof.radiusByDifficulty and prof.radiusByDifficulty[diff]) or 0
+        local activeAlert=alertedUntil[leader.id] and alertedUntil[leader.id]>=tick
+        local root=(activeAlert and rootOf[leader.id]) or leader.id
+        local recipients={}
+        if type(members)=='table' then
+            for _,m in ipairs(members) do
+                if type(m)=='table' and m.id~=nil and m.id~=leader.id then
+                    local mp=M.profileOf(m,m.orders)
+                    if mp=='warband' or mp=='map' then
+                        local inRange=true
+                        if number(leader.x) and number(leader.y) and number(m.x) and number(m.y) then
+                            inRange=targeting.distance(leader,m)<=radius
+                        end
+                        if inRange then recipients[#recipients+1]=m.id end
+                    end
+                end
+            end
+            table.sort(recipients)
+            if #recipients==0 then
+                return {profile=profileName,root=root,recipients={},shouts={}}
+            end
+        end
+        local shouts={}
+        local minGap=math.floor((cfg.minGlobalShoutGapSeconds or 0)*M.TICKS_PER_SECOND)
+        local cooldownTicks=math.floor((prof.cooldownSeconds or 45)*M.TICKS_PER_SECOND)
+        local globalReady=lastGlobalShoutTick==nil or (tick-lastGlobalShoutTick)>=minGap
+        local rootReady=not shoutCooldownUntil[root] or shoutCooldownUntil[root]<=tick
+        if prof.shouts and globalReady and rootReady then
+            local bucket='LDR_'..tostring(kind)
+            local chosen=pickLine(pool,lastLineByBucket[bucket],rng)
+            if chosen then
+                lastLineByBucket[bucket]=chosen.key
+                shoutCooldownUntil[root]=tick+cooldownTicks
+                lastGlobalShoutTick=tick
+                shouts[#shouts+1]={id=leader.id,key=chosen.key,text=chosen.text,kind=kind}
+                counts.shouts=counts.shouts+1
+                counts.leaderCalls=counts.leaderCalls+1
+            end
+        end
+        return {profile=profileName,root=root,recipients=recipients,shouts=shouts}
     end
 
     function api:invalidate() reset() end

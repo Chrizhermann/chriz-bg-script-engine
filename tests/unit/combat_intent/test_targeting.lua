@@ -260,6 +260,12 @@ assert(within({minLevel=5,maxLevel=8})==true and within({maxLevel=5})==false and
 assert(targeting.holds({})({maxLevel=5})==nil)
 local stun=spell('TESTLVST',{fx(45,{dice=8,sides=5,duration=12})})
 assert(viewOf(stun,enemy({level=6})).disable.kinds.stun and viewOf(stun,enemy({level=9})).disable==nil)
+-- Summoned creatures (GENDER.IDS 6, 7, 9) and Enrage disable immunities.
+assert(targeting.summoned({gender=6}) and targeting.summoned({ids={gender=7}}) and targeting.summoned({gender=9}))
+assert(not targeting.summoned({gender=1}) and not targeting.summoned(nil))
+local enraged=enemy({burst={kind='enrage',elapsedSeconds=0}})
+assert(targeting.enraged(enraged) and not targeting.enraged(enemy()))
+assert(legal(enraged,hold)=='filter')
 groups=groups+1
 
 return groups

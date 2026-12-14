@@ -130,8 +130,9 @@ do
         assert(type(entry.text)=='string' and entry.text~='' and not seenText[entry.text],entry.text)
         seenKey[entry.key],seenText[entry.text]=true,true
     end
-    assert(#all==41)
+    assert(#all==46)
     assert(seenKey.arena_locked and seenKey.cc_fired and seenKey.ctg_fired and seenKey.msq_fired and seenKey.seq_fired and seenKey.trg_fired)
+    assert(seenKey.ldr_foc_1 and seenKey.ldr_foc_2 and seenKey.ldr_dep_1 and seenKey.ldr_spr_1 and seenKey.ldr_int_1)
 end
 groups=groups+1
 

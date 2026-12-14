@@ -8,7 +8,7 @@ local ids=require('combat-intent.ids')
 local M={}
 
 -- STATE.IDS bits (engine constants).
-M.STATE={sleeping=0x1,panic=0x4,stunned=0x8,invisible=0x10,helpless=0x20,reallyDead=0xFC0,
+M.STATE={sleeping=0x1,berserk=0x2,panic=0x4,stunned=0x8,invisible=0x10,helpless=0x20,reallyDead=0xFC0,
     charmed=0x2000,hasted=0x8000,slowed=0x10000,blind=0x40000,feebleminded=0x100000,improvedInvisible=0x400000,
     confused=0x80000000}
 -- Out of the fight: STATE_DISABLED as the installed STATE.IDS defines it (sleeping, panic, stunned,
@@ -33,6 +33,12 @@ M.rangeUnit=16
 -- Roles that tie a cast to its target for reasons the director does not judge (a dispel
 -- picks the protected enemy) or that are not attacks at all.
 local KEEP_ROLES={'removal','heal','raise','cure','summon'}
+-- GENDER.IDS: SUMMONED, ILLUSIONARY, SUMMONED_DEMON.
+M.SUMMONED={[6]=true,[7]=true,[9]=true}
+-- Enrage / Berserker Rage disable immunities: Hold, Charm, Confusion, Panic, Sleep, Stun,
+-- Feeblemind, Maze and Imprisonment never land on an enraged creature (REACTIVE-01 §4.2B).
+M.ENRAGE_IMMUNE={hold=true,charm=true,confusion=true,panic=true,sleep=true,stun=true,
+    feeblemind=true,maze=true,imprison=true}
 
 local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
 local function clamp(v,a,b) if v<a then return a elseif v>b then return b end return v end
@@ -54,6 +60,28 @@ function M.alive(actor)
 end
 function M.disabled(actor)
     return type(actor)=='table' and (M.has(actor.state,M.DISABLED) or (number(actor.held) and actor.held>0))
+end
+-- Whether actor is a summoned or illusory creature (GENDER.IDS 6, 7 or 9).
+function M.summoned(actor)
+    if type(actor)~='table' then return false end
+    local g=(type(actor.ids)=='table' and actor.ids.gender) or actor.gender
+    return g~=nil and M.SUMMONED[g]==true
+end
+-- Whether actor is actively under Enrage / Berserker Rage (burst marker or raging flag).
+function M.enraged(actor)
+    if type(actor)~='table' then return false end
+    if actor.raging==true then return true end
+    return type(actor.burst)=='table' and (actor.burst.enrage==true or actor.burst.kind=='enrage')
+end
+-- Whether every disable kind in role is blocked by Enrage immunity on actor.
+function M.enrageStops(actor,role)
+    if not M.enraged(actor) or type(role)~='table' or type(role.kinds)~='table' then return false end
+    local any=false
+    for label in pairs(role.kinds) do
+        any=true
+        if not M.ENRAGE_IMMUNE[label] then return false end
+    end
+    return any
 end
 -- Under a charm (STATE_CHARMED). The game puts a charmed creature on its charmer's side (lab batch
 -- J: the party's thief the erinyes charmed stood with the group as EA ENEMY): among a creature's
@@ -192,7 +220,9 @@ local function effect(spell,e)
     local damage=reaches(d) and number(d.amount) and d.amount or 0
     local floor=M.floor(e,roles)
     if floor>0 and number(e.hp) and e.hp<=floor then damage=0 end
-    return {damage=damage,disable=reaches(x) and number(x.chance) and x.chance or 0}
+    local disable=reaches(x) and number(x.chance) and x.chance or 0
+    if disable>0 and M.enrageStops(e,x) then disable=0 end
+    return {damage=damage,disable=disable}
 end
 -- Amounts that differ by less than this are equal (they come from the same arithmetic).
 local EPSILON=1e-9

@@ -106,7 +106,7 @@ M.attacks=threat.attacks
 -- (deflections, turnings and traps take spells aimed at one creature).
 function M.shield(roles)
     local s={stoneskin=0,mirror=0,armor=0,hp=0,mr=0,saves=0,schools=0,resist={},covers={},
-        all={},personal={},nonmagical=false,magicalUpTo=0,invisible=false,improved=false,blur=false}
+        all={},personal={},nonmagical=false,magicalUpTo=0,invisible=false,improved=false,sanctuary=false,blur=false}
     local p=type(roles)=='table' and roles.protection
     if type(p)=='table' then
         local k=type(p.kinds)=='table' and p.kinds or {}
@@ -124,6 +124,7 @@ function M.shield(roles)
         s.blur=k.blur==true
         s.invisible=k.invisible==true
         s.improved=k.improvedInvisible==true
+        s.sanctuary=k.sanctuary==true
         s.mr=amount(p,'magicResistance')
         s.saves=amount(p,'saves')
         if type(p.resist)=='table' then
@@ -159,7 +160,7 @@ function M.union(a,b)
     for _,k in ipairs({'stoneskin','mirror','armor','hp','mr','saves','schools','magicalUpTo'}) do
         s[k]=math.max(a[k] or 0,b[k] or 0)
     end
-    for _,k in ipairs({'nonmagical','invisible','improved','blur'}) do s[k]=a[k] or b[k] or false end
+    for _,k in ipairs({'nonmagical','invisible','improved','sanctuary','blur'}) do s[k]=a[k] or b[k] or false end
     for _,k in ipairs({'resist','covers','all','personal'}) do
         for key,v in pairs(a[k]) do s[k][key]=v end
         for key,v in pairs(b[k]) do
@@ -181,6 +182,7 @@ function M.held(friend)
     if number(guard.mirror) then s.mirror=guard.mirror end
     if targeting.has(friend and friend.state,targeting.STATE.improvedInvisible) then s.invisible,s.improved=true,true
     elseif targeting.has(friend and friend.state,targeting.STATE.invisible) then s.invisible=true end
+    if number(friend and friend.sanctuary) and friend.sanctuary>0 then s.sanctuary=true end
     return s
 end
 
@@ -217,10 +219,11 @@ function M.blocks(s,t,r)
         local hit=w.hits/w.attacks
         local bonus=s.armor+(s.blur and 3 or 0)
         if bonus>0 and hit>0 then open=open*math.max(0.05,hit-0.05*bonus)/hit end
-        -- Improved Invisibility lasts through attacks; plain invisibility ends with the next cast.
+        -- Improved Invisibility lasts through attacks; plain invisibility or Sanctuary ends with the next hostile cast.
         local hidden=unseen(w.hp,w.seeing)
         if s.improved then open=open*(1-hidden)
-        elseif s.invisible then open=open*(1-hidden/math.max(r,1)) end
+        elseif s.invisible then open=open*(1-hidden/math.max(r,1))
+        elseif s.sanctuary then open=open*(1-M.unseeing/math.max(r,1)) end
         local physical=0
         for _,label in ipairs(M.PHYSICAL) do physical=physical+clamp((s.resist[label] or 0)/100,0,1) end
         rate=1-open*(1-physical/#M.PHYSICAL)
@@ -235,7 +238,8 @@ function M.blocks(s,t,r)
     local personal=1-open*(1-share(s.all,top,s.personal))
     local hidden=unseen(sp.personal,sp.seeing)
     if s.improved then personal=1-(1-personal)*(1-hidden)
-    elseif s.invisible then personal=1-(1-personal)*(1-hidden/math.max(r,1)) end
+    elseif s.invisible then personal=1-(1-personal)*(1-hidden/math.max(r,1))
+    elseif s.sanctuary then personal=1-(1-personal)*(1-M.unseeing/math.max(r,1)) end
     local kinds=0
     for kind,part in pairs(M.DISABLES) do if s.covers[kind] then kinds=kinds+part end end
     local free=(1-clamp(kinds,0,1))*(1-share(s.all,top,s.personal))*(1-mr)*(1-clamp(0.05*s.saves,0,0.5))
@@ -588,6 +592,48 @@ function M.acute(input,pictures)
     local left=number(caster.hp) and caster.hp>0 and caster.hp or 1
     return (M.course(M.held(caster),caster,t,1))>=input.mind.acute*left
 end
+
+-- Situational Hard/Insane Mage Plan B (DIFFICULTY-01 §5, AI-01 #5):
+-- Strictly OFF on Core (3) and below unless orders.planB == true; max 1x per creature per fight
+-- (input.crisisUsed ~= true); triggered on own-spell interruption (interruptedAgo <= 6 or tick-based
+-- fallback <= 90) or sudden ward break (input.wardBroken == true), gated by mind.crisisChance.
+M.crisisTicks=90
+M.crisisSeconds=6
+M.crisisBoost=0.35
+function M.crisisReady(input)
+    if type(input)~='table' or type(input.mind)~='table' then return false end
+    if input.crisisUsed==true then return false end
+    local mind=input.mind
+    local orders=type(input.orders)=='table' and input.orders or nil
+    local bossPlanB=orders~=nil and orders.planB==true
+    if mind.crisisPlanB~=true and not bossPlanB then return false end
+    local diff=number(input.difficulty) and input.difficulty or (number(mind.difficulty) and mind.difficulty or 3)
+    if diff<4 and not bossPlanB then return false end
+    if not bossPlanB and (mind.wit=='dull' or mind.wit=='normal' or mind.painless==true) then return false end
+    if not bossPlanB and (input.tactical==false or (input.tactical==nil and number(mind.tactics) and mind.tactics<0.5)) then
+        return false
+    end
+    local triggered=input.wardBroken==true or
+        (number(input.interruptedAgo) and input.interruptedAgo>=0 and input.interruptedAgo<=M.crisisSeconds) or
+        (number(input.interruptedAt) and number(input.tick) and input.tick>=input.interruptedAt and
+            input.tick-input.interruptedAt<=M.crisisTicks)
+    if not triggered then return false end
+    return true,bossPlanB
+end
+function M.crisis(input)
+    local ready,bossPlanB=M.crisisReady(input)
+    if not ready then return false end
+    if bossPlanB then return true end
+    if type(input.crisis)=='boolean' then return input.crisis end
+    local mind=input.mind
+    local chance=number(mind.crisisChance) and mind.crisisChance or
+        (mind.wit=='mastermind' and 1 or (mind.wit=='clever' and 0.28 or 0))
+    if chance<=0 then return false end
+    if chance>=1 then return true end
+    local rng=input.rng
+    if not rng then return chance>=0.5 end
+    return rng:nextInt(1,1000)<=math.floor(chance*1000+0.5)
+end
 -- The chance the caster finishes a cast of the given seconds: each hit or aimed spell that gets
 -- through what protects it now can break the cast; absorbed hits do not.
 function M.through(input,t,cast)
@@ -646,9 +692,11 @@ function M.options(input,rejected)
     local frame=input.frame
     if type(frame)~='table' or type(frame.self)~='table' or type(mind)~='table' then return out end
     local pictures=threat.picture(frame)
+    local inCrisis=M.crisis(input)
     local pause=number(mind.redefend) and mind.redefend or 0
-    local waiting=number(input.lastDefence) and number(input.tick) and input.tick-input.lastDefence<pause*15
+    local onTimer=number(input.lastDefence) and number(input.tick) and input.tick-input.lastDefence<pause*15
         and not M.acute(input,pictures)
+    local drive=number(mind.consumableDrive) and mind.consumableDrive or 1
     local horizon=number(mind.horizon) and mind.horizon or 18
     local rest=threat.rest(type(input.fight)=='table' and input.fight or frame,number(mind.fightCap) and mind.fightCap or 60)
     local tables=type(input.tables)=='table' and input.tables or nil
@@ -672,8 +720,11 @@ function M.options(input,rejected)
             if why~='no-defence' and why~='attack' and why~='unclassified' then return false,why end
             return false
         end
-        if waiting then return false,'redefend' end
         local shield=M.shield(gives)
+        local fastEmergency=inCrisis and (gives.protection~=nil or shield.invisible or shield.sanctuary or
+            (shield.mirror or 0)>0 or (shield.stoneskin or 0)>0 or (shield.magicalUpTo or 0)>0) and
+            (row.item==true or (number(spell.speed) and spell.speed<=2))
+        if onTimer and not fastEmergency then return false,'redefend' end
         local length=math.max(seconds(gives.protection),seconds(gives.buff))
         local rounds=math.max(0,math.min(horizon,length-stop))/M.ROUND
         local fights=math.max(0,math.min(rest,seconds(gives.buff)-stop))/M.ROUND
@@ -725,10 +776,14 @@ function M.options(input,rejected)
         local cost=(number(mind.economy) and mind.economy or 1)*M.costPerLevel*level+
             (number(mind.castCost) and mind.castCost or 0)*cast
         local worth=best.total*through
+        if row.item then worth=worth*drive end
+        local crisisBonus=fastEmergency and M.crisisBoost or 0
+        worth=worth+crisisBonus
         local option={resref=row.resref,kind='defence',worth=worth,cost=cost,score=worth-cost,
             hits=best.hits,slack=0,speed=number(spell.speed) and spell.speed or 0,release=spell.release or nil,
             use=row.item or nil,hides=best.open>0 or nil,opening=best.open>0 and best.open or nil,
-            rest=gives.buff and rest or nil,boosts=best.boost>0 or nil}
+            rest=gives.buff and rest or nil,boosts=best.boost>0 or nil,
+            crisis=crisisBonus>0 or nil,crisisPlanB=crisisBonus>0 or nil}
         local aim=best.aim
         if aim.self then option.self=true;option.mode='self'
         elseif aim.friend then option.target=aim.friend.id;option.mode='ally'

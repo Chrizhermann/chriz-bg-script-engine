@@ -100,17 +100,46 @@ M.default={
     -- game's own skill and roll, by its wit; labs can switch it off.
     hide=true,
     -- Wit around danger zones (M.wit): 'mastermind', 'clever', 'normal' or 'dull'; score 0..100,
-    -- how seriously the creature takes harm from zones (1 for a WIS of 10), and painless=true for
+    -- how seriously the creature takes harm from them (1 for a WIS of 10), and painless=true for
     -- mindless undead/constructs that never flee clouds from pain.
     wit='clever',
     witScore=68,
     danger=1,
     painless=false,
+    -- Difficulty (1..5, Core=3) and creative/reactive tactical levers (DIFFICULTY-01, AI-01, REACTIVE-01).
+    difficulty=3,
+    creativeTactics=true,
+    decoySense=true,
+    allyPeel=0,
+    woundedRally=false,
+    antiCast=true,
+    chokepoint=true,
+    chokepointChance=1,
+    crisisPlanB=true,
+    crisisChance=0,
+    tacticalPacing=true,
+    leaderCalls=true,
+    reactiveProjectiles=true,
+    reactiveBurstCounters=true,
+    leaderSpacing=true,
+    consumableDrive=1.0,
+    castReactionDelay=0.40,
+    projectileReactionDelay=0.85,
+    switchLag=0,
+    commitRounds=0,
+    focusOverloadCap=99,
+    focusOverloadPenalty=0,
 }
+
+M.CREATIVE={creativeTactics=true,decoySense=true,allyPeel=0,woundedRally=false,antiCast=true,
+    chokepoint=true,crisisPlanB=true,tacticalPacing=true,leaderCalls=true,
+    reactiveProjectiles=true,reactiveBurstCounters=true,leaderSpacing=true}
 
 local function share(v) return type(v)=='number' and v==v and v>=0 and v<=1 end
 local function amount(v) return type(v)=='number' and v==v and v>=0 and v<=1000 end
 local function positive(v) return amount(v) and v>0 end
+local function bool(v) return type(v)=='boolean' end
+local function diffLevel(v) return type(v)=='number' and v==v and v>=1 and v<=5 and v==math.floor(v) end
 local function resrefs(v)
     if type(v)~='table' then return false end
     for k,x in pairs(v) do
@@ -122,21 +151,19 @@ local CHECKS={coordination=share,best=share,band=share,economy=amount,minValue=a
     focusBonus=amount,killBonus=amount,interrupt=amount,tactics=share,caution=amount,horizon=amount,redefend=amount,acute=share,
     castCost=amount,allySpells=resrefs,slowSpeed=amount,touchReach=amount,summonCap=amount,fightCap=amount,
     searchPatience=amount,bodyMix=share,
-    bodyRetreat=function(v) return type(v)=='boolean' end,
-    openers=function(v) return type(v)=='boolean' end,
-    touch=function(v) return type(v)=='boolean' end,
-    weapons=function(v) return type(v)=='boolean' end,
-    ownWeapon=function(v) return type(v)=='boolean' end,
-    chase=function(v) return type(v)=='boolean' end,
-    alwaysAttack=function(v) return type(v)=='boolean' end,
-    hide=function(v) return type(v)=='boolean' end,
-    memory=function(v) return type(v)=='boolean' end,
-    painless=function(v) return type(v)=='boolean' end,
+    bodyRetreat=bool,openers=bool,touch=bool,weapons=bool,ownWeapon=bool,chase=bool,alwaysAttack=bool,
+    hide=bool,memory=bool,painless=bool,
     knowledge=function(v) return v=='scs' end,
     clouds=function(v) return v=='learned' or v=='best' or v=='once' end,
     wit=function(v) return v=='mastermind' or v=='clever' or v=='normal' or v=='dull' end,
     witScore=function(v) return type(v)=='number' and v==v and v>=0 and v<=100 end,
-    danger=positive}
+    danger=positive,
+    difficulty=diffLevel,
+    creativeTactics=bool,decoySense=bool,allyPeel=amount,woundedRally=bool,
+    antiCast=bool,chokepoint=bool,chokepointChance=share,crisisPlanB=bool,crisisChance=share,
+    tacticalPacing=bool,leaderCalls=bool,reactiveProjectiles=bool,reactiveBurstCounters=bool,leaderSpacing=bool,
+    consumableDrive=amount,castReactionDelay=amount,projectileReactionDelay=amount,
+    switchLag=amount,commitRounds=amount,focusOverloadCap=amount,focusOverloadPenalty=share}
 
 local function copy(t)
     local c={}
@@ -155,6 +182,15 @@ function M.new(changes)
         mind[k]=v
     end
     return mind
+end
+
+-- The default profile with creative tactical levers enabled and optional changes layered on top.
+function M.creative(changes)
+    if changes~=nil and type(changes)~='table' then return nil,'changes' end
+    local merged={}
+    for k,v in pairs(M.CREATIVE) do merged[k]=v end
+    if changes then for k,v in pairs(changes) do merged[k]=v end end
+    return M.new(merged)
 end
 
 -- What a family's script changes in the profile: fighters and monsters fight with their weapons,
@@ -290,7 +326,8 @@ function M.wit(c,overrides)
     c=type(c)=='table' and c or {}
     local o=type(overrides)=='table' and type(c.resref)=='string' and overrides[c.resref:upper()] or nil
     if type(o)~='table' then o=nil end
-    local effDiff=number(c.difficulty) and clamp(c.difficulty,1,5) or M.NORMAL_DIFFICULTY
+    local hasDiff=number(c.difficulty)
+    local effDiff=hasDiff and clamp(math.floor(c.difficulty),1,5) or M.NORMAL_DIFFICULTY
     local meant=M.meant(c.int,c.wis)
     local group=M.group(c)
     local info=M.GROUPS[group]
@@ -304,6 +341,8 @@ function M.wit(c,overrides)
         local b=(o and number(o.witBonus) and o.witBonus) or (number(c.witBonus) and c.witBonus) or 0
         bonus=clamp(b,-50,50)
     end
+    local hasOverride=(hardStep~=nil or softStep~=nil or bonus~=0)
+    local painless=(group=='mindless') and not hardStep and not softStep
     local base=info.base
     if group=='feral' and meant and c.int>=8 then base=30
     elseif group=='low' and meant and c.int>=15 then base=42 end
@@ -332,9 +371,16 @@ function M.wit(c,overrides)
         raw=clamp(base+statPts+xpPts+bonus,0,100)
         from=bonus~=0 and 'override' or (meant and 'stats' or 'kind')
     end
+    -- Archetype ceilings (DIFFICULTY-01 §2): mindless is 100% invariant across difficulties 1..5;
+    -- feral and low are hard-capped at Core (3) unless an explicit override is active.
+    local paceDiff=effDiff
+    if painless then paceDiff=M.NORMAL_DIFFICULTY
+    elseif (group=='feral' or group=='low') and not hasOverride and paceDiff>M.NORMAL_DIFFICULTY then
+        paceDiff=M.NORMAL_DIFFICULTY
+    end
     local shift=0
-    if number(c.difficulty) then
-        local d=effDiff-M.NORMAL_DIFFICULTY
+    if hasDiff then
+        local d=paceDiff-M.NORMAL_DIFFICULTY
         if d>0 then shift=math.floor(d*(4+0.08*math.max(0,raw-30))+0.5)
         elseif d<0 then shift=d*7 end
     end
@@ -356,21 +402,148 @@ function M.wit(c,overrides)
     end
     local intBase=softStep and M.STEP_INT[softStep] or (meant and c.int or info.int)
     local wisBase=(o and number(o.wis) and o.wis) or (meant and number(c.wis) and c.wis>0 and ((group=='high' or group=='elder') and math.max(10,c.wis) or c.wis)) or 10
-    local statShift=number(c.difficulty) and M.DIFFICULTY_STEP*(effDiff-M.NORMAL_DIFFICULTY) or 0
+    local statShift=hasDiff and M.DIFFICULTY_STEP*(paceDiff-M.NORMAL_DIFFICULTY) or 0
     local effInt,effWis=intBase+statShift,wisBase+statShift
-    local painless=(group=='mindless') and not hardStep and not softStep
     local feral=(group=='feral') and step=='dull' and not hardStep and not softStep
     local danger
     if painless then danger=0.5
     elseif feral then danger=clamp(1.35+(effWis-10)*M.DANGER_PER_WIS,1.1,1.5)
-    else danger=clamp(1+(effWis-10)*M.DANGER_PER_WIS,M.DANGER_MIN,M.DANGER_MAX) end
+    else
+        danger=clamp(1+(effWis-10)*M.DANGER_PER_WIS,M.DANGER_MIN,M.DANGER_MAX)
+        if group=='low' and hasDiff and paceDiff<=2 then
+            danger=danger*(paceDiff==1 and 0.75 or 0.88)
+        end
+    end
     return {step=step,score=score,raw=raw,danger=danger,painless=painless,feral=feral,
-        int=effInt,wis=effWis,from=from,group=group}
+        int=effInt,wis=effWis,from=from,group=group,difficulty=hasDiff and effDiff or nil,
+        hasOverride=hasOverride}
 end
 -- Fallbacks when M.withWit is called with a step-only synthetic table (no score field).
 M.TACTICS={mastermind=0.95,clever=0.75,normal=0.45,dull=0}
 M.STRAY={mastermind=0.2,clever=0.5,normal=1,dull=1.5}
 M.COORDINATION={mastermind=1,clever=0.8,normal=0.5,dull=0.2}
+local CONSUMABLE_DRIVE={0.55,0.75,1.0,1.25,1.35}
+local CAST_DELAY={dull=0.45,normal=0.45,clever=0.40,mastermind=0.30}
+local PROJ_DELAY={dull=99,normal=99,clever=0.85,mastermind=0.45}
+
+local function applyStepLevers(m,step,group,painless,diff)
+    if painless then
+        m.wit='dull'
+        m.coordination=0.10
+        m.tactics=0
+        m.switchLag=0
+        m.commitRounds=0
+        m.focusOverloadCap=99
+        m.focusOverloadPenalty=0
+        m.chokepointChance=0
+        m.antiCast=false
+        m.crisisChance=0
+        m.castReactionDelay=0.45
+        m.projectileReactionDelay=99
+        m.consumableDrive=1.0
+        m.clouds='once'
+        return m
+    end
+    m.castReactionDelay=CAST_DELAY[step] or 0.45
+    m.projectileReactionDelay=PROJ_DELAY[step] or 99
+    if m.creativeTactics==false then
+        m.decoySense=false
+        m.antiCast=false
+        m.chokepoint=false
+        m.chokepointChance=0
+        m.crisisPlanB=false
+        m.crisisChance=0
+        m.allyPeel=0
+        m.woundedRally=false
+    else
+        m.antiCast=(m.antiCast~=false) and step~='dull'
+        if m.chokepoint==false or step=='dull' then
+            m.chokepointChance=0
+        elseif group=='low' then
+            m.chokepointChance=0.18
+        else
+            m.chokepointChance=1.0
+        end
+        local d=diff or m.difficulty or M.NORMAL_DIFFICULTY
+        if m.crisisPlanB==false or d<=3 or step=='dull' or step=='normal' then
+            m.crisisChance=0
+        elseif step=='clever' then
+            m.crisisChance=0.28
+        else
+            m.crisisChance=1.0
+        end
+    end
+    return m
+end
+
+local function applyDifficulty(m,difficulty,meta,killBase)
+    if m.painless==true then
+        return applyStepLevers(m,'dull','mindless',true,difficulty)
+    end
+    local d=clamp(math.floor(difficulty),1,5)
+    local group=(meta and meta.group) or m.group
+    local hasOverride=(meta and meta.hasOverride) or m.hasOverride
+    local effD=((group=='feral' or group=='low') and not hasOverride and d>3) and 3 or d
+    m.difficulty=effD
+    if effD==1 then
+        m.switchLag=2.0
+        m.commitRounds=2
+        m.focusOverloadCap=1
+        m.focusOverloadPenalty=0.45
+    elseif effD==2 then
+        m.switchLag=1.0
+        m.commitRounds=1
+        m.focusOverloadCap=2
+        m.focusOverloadPenalty=0.25
+    else
+        m.switchLag=0
+        m.commitRounds=0
+        m.focusOverloadCap=99
+        m.focusOverloadPenalty=0
+    end
+    m.consumableDrive=CONSUMABLE_DRIVE[effD] or 1.0
+    if (meta and meta.feral) or m.feral then
+        local kb=killBase or m.killBonus or M.default.killBonus
+        if effD==1 then m.killBonus=kb*1.0
+        elseif effD==2 then m.killBonus=kb*1.25
+        else m.killBonus=kb*1.6 end
+    end
+    if m.tacticalPacing==true then
+        local coord=number(m.coordination) and m.coordination or 1
+        local tactics=number(m.tactics) and m.tactics or 1
+        local best=number(m.best) and m.best or 0.6
+        local band=number(m.band) and m.band or 0.2
+        local redefend=number(m.redefend) and m.redefend or 7
+        local interrupt=number(m.interrupt) and m.interrupt or 0.1
+        local focusBonus=number(m.focusBonus) and m.focusBonus or 0.5
+        if effD<=2 then
+            m.coordination=clamp(coord*0.45,0,1)
+            m.tactics=clamp(tactics*0.5,0,1)
+            m.best=clamp(best-0.15,0.25,0.92)
+            m.band=clamp(band+(effD==1 and 0.16 or 0.12),0,0.5)
+            m.redefend=redefend+(effD==1 and 3.0 or 2.5)
+            m.interrupt=interrupt*0.6
+        elseif effD==3 then
+            if not m.feral then m.coordination=clamp(coord*0.72,0,1) end
+            m.tactics=clamp(tactics*0.65,0,1)
+            m.best=clamp(best-0.10,0.35,0.78)
+            m.band=clamp(band+0.06,0,0.4)
+            m.redefend=redefend+1.5
+        elseif effD==4 then
+            m.best=clamp(best,0,0.92)
+            m.interrupt=interrupt*1.15
+        else
+            m.best=clamp(best+0.05,0,0.92)
+            m.focusBonus=focusBonus*1.15
+            m.interrupt=interrupt*1.25
+            m.redefend=math.max(4,redefend-1.5)
+        end
+    else
+        m.best=clamp(number(m.best) and m.best or 0.6,0,0.92)
+    end
+    return applyStepLevers(m,m.wit,group,false,effD)
+end
+
 -- The profile base with wit w: continuous curves from w.score when present, else step fallbacks.
 function M.withWit(base,w)
     local m=copy(base)
@@ -378,6 +551,9 @@ function M.withWit(base,w)
     m.wit=step or w.step
     m.danger=w.danger
     m.painless=w.painless==true
+    m.feral=w.feral==true
+    if w.group then m.group=w.group end
+    if w.hasOverride~=nil then m.hasOverride=w.hasOverride end
     local tacticsBase=type(base.tactics)=='number' and base.tactics or 1
     local bestBase=share(base.best) and base.best or M.default.best
     local coordBase=share(base.coordination) and base.coordination or 1
@@ -400,6 +576,17 @@ function M.withWit(base,w)
         m.coordination=clamp(coordBase*(M.COORDINATION[step] or 1),0,1)
     end
     if step=='dull' then m.clouds='once' elseif step=='normal' and m.clouds=='learned' then m.clouds='best' end
-    return m
+    if number(w.difficulty) then
+        return applyDifficulty(m,w.difficulty,w,killBase)
+    end
+    return applyStepLevers(m,step,w.group,m.painless,m.difficulty)
+end
+
+-- Scale squad coordination, tactical discipline and human fallibility by difficulty (1..5) without
+-- changing hit points or damage.
+function M.withDifficulty(base,difficulty,meta)
+    if type(base)~='table' or base.tacticalPacing~=true or not number(difficulty) then return base end
+    local m=copy(base)
+    return applyDifficulty(m,difficulty,meta)
 end
 return M

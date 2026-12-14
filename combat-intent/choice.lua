@@ -222,6 +222,7 @@
 -- worth is cast; the rest of the waiting rounds go to the guard. Normal creatures wait at their
 -- post and only heal; dull ones forget the foe.
 local targeting=require('combat-intent.targeting')
+local ids=require('combat-intent.ids')
 local harm=require('combat-intent.harm')
 local defence=require('combat-intent.defence')
 local care=require('combat-intent.care')
@@ -236,6 +237,7 @@ local spells=require('combat-intent.spells')
 local orders=require('combat-intent.orders')
 local search=require('combat-intent.search')
 local backstab=require('combat-intent.backstab')
+local reactive=require('combat-intent.reactive')
 local M={}
 M.rangeUnit=targeting.rangeUnit
 -- Allies keep this much room beyond an area's edge; positions are up to a check-in old.
@@ -303,6 +305,32 @@ M.positionMin=16
 -- Share of an attack's worth on a petrified statue (sense.statueSource, CBMP1ST): enemies fight
 -- active companions first and smash a statue only at low priority or when nothing better stands.
 M.statueShare=0.2
+-- Difficulty & creative tactical levers (DIFFICULTY-01, AI-01 8d9e996):
+M.decoyShare=0.30
+M.decoyNormalNear=0.85
+M.decoyNormalFar=0.45
+M.decoyReachPad=24
+M.peelRange=threat.reach*1.4
+M.peelWounded=0.5
+M.defaultPeel=0.45
+M.rallyHealth=0.45
+M.rallyGap=18
+M.rallyMinDist=100
+M.rallyMaxDist=480
+M.rallySeconds=3.5
+M.rallyHealerBonus=0.35
+M.crowdReach=threat.reach+16
+M.crowdPenalty=0.35
+M.switchLagFactor=0.15
+M.commitPerRound=0.35
+M.exposedCasterBonus=0.25
+M.highCircleSummonFactor=0.15
+M.INTERRUPT_DISABLES={silence=true,nocast=true,stun=true,hold=true,sleep=true,panic=true,
+    confusion=true,feeblemind=true,death=true,petrify=true,maze=true,imprison=true}
+-- MSCHOOL.IDS threat weight (estimated spell level) for clever spellcraft recognition.
+M.SCHOOL_LEVEL={[1]=3.0,[2]=5.0,[3]=1.5,[4]=4.5,[5]=2.0,[6]=5.0,[7]=5.0,[8]=4.5,[9]=3.0,
+    abjuration=3.0,conjuration=5.0,divination=1.5,enchantment=4.5,illusion=2.0,
+    invocation=5.0,evocation=5.0,necromancy=5.0,alteration=4.5,transmutation=4.5}
 
 local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
 local function clamp(v,a,b) if v<a then return a elseif v>b then return b end return v end
@@ -452,6 +480,207 @@ local function remembered(input,resref,e,role)
     return 0.5^misses
 end
 
+-- Effective difficulty (1..5), preferring explicit input.difficulty over mind.difficulty.
+local function effectiveDifficulty(input)
+    local d=type(input)=='table' and input.difficulty
+    if number(d) then return d end
+    local m=type(input)=='table' and input.mind
+    return type(m)=='table' and number(m.difficulty) and m.difficulty or 3
+end
+
+-- Whether coordinated leader focus bonus applies (gated on plan.obeysLeader ~= false and
+-- plan.leaderActive ~= false; mindless and feral creatures ignore leader calls).
+local function leaderFocusAllowed(input)
+    local plan=input.plan
+    if type(plan)~='table' then return false end
+    if plan.obeysLeader==false or plan.leaderActive==false then return false end
+    local m=input.mind
+    if type(m)=='table' and (m.painless==true or m.feral==true) then return false end
+    return true
+end
+
+local function hasWeaponWard(actor)
+    if type(actor)~='table' then return false end
+    if actor.weaponWard==true then return true end
+    for _,p in ipairs(type(actor.protections)=='table' and actor.protections or {}) do
+        if type(p)=='table' and p.opcode==120 then return true end
+    end
+    return false
+end
+
+local function hasValidPriorEnemy(input,lag)
+    local seenMap=input.enemySeenSeconds
+    local caster=input.frame.self
+    for _,o in ipairs(type(input.frame.enemies)=='table' and input.frame.enemies or {}) do
+        if type(o)=='table' and targeting.alive(o) and targeting.seen(caster,o) then
+            local s=seenMap[o.id]
+            if not number(s) or s>=lag then return true end
+        end
+    end
+    return false
+end
+
+-- Easy/Normal perception lag, tunnel-vision commitment, dogpile overload cap, and Insane
+-- exposed-caster focus boost (DIFFICULTY-01 §2-3).
+local function targetPacingFactor(input,e)
+    local mind=type(input.mind)=='table' and input.mind or nil
+    if not mind then return 1 end
+    local factor=1
+    if number(mind.switchLag) and mind.switchLag>0 and type(input.enemySeenSeconds)=='table' then
+        local seen=input.enemySeenSeconds[e.id]
+        if number(seen) and seen<mind.switchLag and hasValidPriorEnemy(input,mind.switchLag) then
+            factor=factor*M.switchLagFactor
+        end
+    end
+    if number(mind.commitRounds) and mind.commitRounds>0 and input.committedTarget~=nil and input.committedTarget==e.id then
+        factor=factor*(1+M.commitPerRound*math.min(2,mind.commitRounds))
+    end
+    local cap=number(mind.focusOverloadCap) and mind.focusOverloadCap or 99
+    local pen=number(mind.focusOverloadPenalty) and mind.focusOverloadPenalty or 0
+    local plan=input.plan
+    if cap<99 and pen>0 and type(plan)=='table' and type(plan.attackers)=='table' and input.committedTarget~=e.id then
+        local count=number(plan.attackers[e.id]) and plan.attackers[e.id] or 0
+        if type(input.frame.self)=='table' and input.frame.self.actee==e.id then count=math.max(0,count-1) end
+        if count>=cap then factor=factor*math.max(0.05,1-pen) end
+    end
+    if effectiveDifficulty(input)>=5 and type(plan)=='table' and plan.obeysLeader==true and plan.leaderActive~=false then
+        local isCaster=(e.caster==true) or ids.caster(e)
+        local noSkins=not number(e.skins) or e.skins<=0
+        local exposed=e.wardStripped==true or
+            (isCaster and noSkins and type(e.protections)=='table' and not hasWeaponWard(e))
+        if exposed then
+            local coord=number(mind.coordination) and mind.coordination or 1
+            factor=factor*(1+M.exposedCasterBonus*coord)
+        end
+    end
+    return factor
+end
+
+-- Refined decoySense (AI-01 8d9e996 #1): evaluate summons by reachability, real movement speed,
+-- and immediate round-harm threat rather than flat level/HP cutoffs.
+local function decoyFactor(input,e)
+    local mind=type(input.mind)=='table' and input.mind or nil
+    if not mind or mind.decoySense~=true or mind.wit=='dull' or mind.painless==true or
+        not M.tactical(input) or not targeting.summoned(e) then return 1 end
+    local realEnemy=false
+    for _,o in ipairs(input.frame.enemies) do
+        local same=o==e or (e.id~=nil and type(o)=='table' and o.id==e.id)
+        if not same and targeting.alive(o) and o.statue~=true and not targeting.summoned(o) then
+            realEnemy=true;break
+        end
+    end
+    if not realEnemy then return 1 end
+    local frame=input.frame
+    local caster=frame.self
+    local distSelf=targeting.distance(caster,e)
+    local inMeleeReach=distSelf<=threat.reach+M.decoyReachPad
+    local eSpeed=number(e.speed) and e.speed>0 and e.speed or zones.walkSpeed
+    local a=threat.attack(e)
+    local minFriendDist=distSelf
+    for _,ally in ipairs(type(frame.allies)=='table' and frame.allies or {}) do
+        if type(ally)=='table' and targeting.alive(ally) and not targeting.charmed(ally) then
+            minFriendDist=math.min(minFriendDist,targeting.distance(ally,e))
+        end
+    end
+    local canReachThisRound
+    if a.ranged then
+        canReachThisRound=minFriendDist<=(a.range or 480)
+    else
+        canReachThisRound=minFriendDist<=threat.reach+eSpeed*M.ROUND
+    end
+    local roundHarm=a.apr*a.damage+threat.casting(e)*threat.spellPerLevel*(number(e.level) and e.level or 1)
+    local casterMaxHp=number(caster.maxHp) and caster.maxHp>0 and caster.maxHp or 60
+    local highThreat=roundHarm>=20 or roundHarm>=0.35*casterMaxHp or
+        (threat.casting(e)>0 and number(e.level) and e.level>=10) or
+        (type(e.ids)=='table' and e.ids.gender==9 and roundHarm>=15)
+    if mind.wit=='normal' then
+        return inMeleeReach and M.decoyNormalNear or M.decoyNormalFar
+    end
+    if highThreat and (inMeleeReach or canReachThisRound or a.ranged or threat.casting(e)>0) then
+        if inMeleeReach or minFriendDist<=threat.reach+M.decoyReachPad or a.ranged or threat.casting(e)>0 or eSpeed>=100 then
+            return 1
+        end
+        return 0.85
+    end
+    if not canReachThisRound or not inMeleeReach then return M.decoyShare end
+    return 0.45
+end
+
+-- Bodyguard peel (AI-01 #2): OFF by default; active only via orders.peel == true or mind.allyPeel > 0.
+local function peelFactor(input,e)
+    local mind=type(input.mind)=='table' and input.mind or nil
+    local orderPeel=type(input.orders)=='table' and input.orders.peel==true
+    local peel=(mind and number(mind.allyPeel) and mind.allyPeel>0 and mind.allyPeel) or (orderPeel and M.defaultPeel) or 0
+    if peel<=0 or not M.tactical(input) then return 1 end
+    local selfId=type(input.frame.self)=='table' and input.frame.self.id or nil
+    local coord=(mind and number(mind.coordination) and mind.coordination) or 1
+    local melee=not threat.attack(e).ranged
+    local best=1
+    for _,ally in ipairs(type(input.frame.allies)=='table' and input.frame.allies or {}) do
+        if type(ally)=='table' and ally.id~=selfId and targeting.alive(ally) and not targeting.charmed(ally) then
+            local caster=ids.caster(ally)
+            local wounded=targeting.health(ally)<=M.peelWounded
+            if caster or wounded then
+                local aimed=(e.actee~=nil and e.actee==ally.id)
+                local adjacent=(not aimed and melee and targeting.distance(e,ally)<=M.peelRange)
+                if aimed or adjacent then
+                    local scale=(aimed and 1.3 or 0.75)*((caster and (wounded or targeting.casting(ally))) and 1.25 or 1)
+                    best=math.max(best,1+peel*coord*scale)
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function hasCrowdedTarget(input)
+    local frame=input.frame
+    local caster=frame.self
+    for _,e in ipairs(type(frame.enemies)=='table' and frame.enemies or {}) do
+        if type(e)=='table' and targeting.alive(e) and targeting.distance(caster,e)>M.crowdReach then
+            local n=0
+            for _,ally in ipairs(type(frame.allies)=='table' and frame.allies or {}) do
+                if type(ally)=='table' and ally.id~=caster.id and targeting.alive(ally) and
+                    not targeting.disabled(ally) and not targeting.charmed(ally) and not threat.attack(ally).ranged and
+                    targeting.distance(ally,e)<=M.crowdReach then n=n+1 end
+            end
+            if n>=2 then return true end
+        end
+    end
+    return false
+end
+
+local function chokepointActive(input)
+    local mind=type(input.mind)=='table' and input.mind or nil
+    if not mind or mind.chokepoint~=true or mind.wit=='dull' or mind.painless==true or not M.tactical(input) then
+        return false
+    end
+    if input.chokepointOk~=nil then return input.chokepointOk==true end
+    local p=number(mind.chokepointChance) and mind.chokepointChance or 1
+    if p<=0 then return false end
+    if p>=1 then return true end
+    return p>=0.5
+end
+
+-- Chokepoint discipline with brute cap (AI-01 #4): when >= 2 melee allies already crowd e and
+-- self is not adjacent, apply crowdPenalty = 0.35 to melee swings.
+local function crowdFactor(input,e)
+    if not chokepointActive(input) then return 1 end
+    local frame=input.frame
+    local caster=frame.self
+    if targeting.distance(caster,e)<=M.crowdReach then return 1 end
+    local near=0
+    for _,ally in ipairs(type(frame.allies)=='table' and frame.allies or {}) do
+        if type(ally)=='table' and ally.id~=caster.id and targeting.alive(ally) and not targeting.disabled(ally) and
+            not targeting.charmed(ally) and not threat.attack(ally).ranged and
+            targeting.distance(ally,e)<=M.crowdReach then
+            near=near+1
+        end
+    end
+    if near<2 then return 1 end
+    return math.max(0.35,1-M.crowdPenalty*(near-1))
+end
+
 -- The worth of a damage role landing n times on e (once by default; combat-intent/harm.lua: by the
 -- dice), more on the group's focus and on an enemy the creature's orders name, and the hit points
 -- it is expected to take. floor: the hit points e keeps at least (targeting.floor).
@@ -460,8 +689,10 @@ local function damageOn(input,row,role,e,floor,n)
     if expected<=0 then return 0,0 end
     if e.statue==true then worth=worth*M.statueShare end
     local plan=input.plan
-    if type(plan)=='table' and plan.focus==e.id then worth=worth*(1+input.mind.focusBonus*input.mind.coordination) end
-    worth=worth*orders.favour(input,e)
+    if leaderFocusAllowed(input) and plan.focus==e.id then
+        worth=worth*(1+input.mind.focusBonus*input.mind.coordination)
+    end
+    worth=worth*orders.favour(input,e)*decoyFactor(input,e)*peelFactor(input,e)*targetPacingFactor(input,e)
     local still=remembered(input,row.resref,e,role)
     return worth*still,expected*still
 end
@@ -484,12 +715,12 @@ end
 -- name: none on an enemy another member has claimed for its disable, no charm or maze on the last
 -- foe in play (harm.UNTOUCHED). floor as for damageOn.
 local function disableOn(input,row,role,e,floor)
-    if targeting.disabled(e) then return 0 end
+    if targeting.disabled(e) or targeting.enrageStops(e,role) then return 0 end
     local plan=input.plan
     local reserved=type(plan)=='table' and type(plan.reserved)=='table' and plan.reserved[e.id]
     if reserved and reserved~=input.frame.self.id and input.mind.coordination>=0.5 then return 0 end
     return harm.disable(role,e,input.mind.killBonus,floor,lastInPlay(input,e))*remembered(input,row.resref,e,role)*
-        orders.favour(input,e)
+        orders.favour(input,e)*decoyFactor(input,e)*peelFactor(input,e)*targetPacingFactor(input,e)
 end
 
 local function offset(a,b) return b.x-a.x,(b.y-a.y)*4/3 end
@@ -653,7 +884,7 @@ local function debuffOn(input,row,role,e,ctx,plain)
     if owner and owner~=input.frame.self.id and input.mind.coordination>=0.5 then return 0 end
     local worth=harm.debuff(role,e,facing(input,ctx),input.tables)
     if not plain then worth=worth+opening(input,row,role,e,ctx) end
-    return worth*remembered(input,row.resref,e,role)*orders.favour(input,e)
+    return worth*remembered(input,row.resref,e,role)*orders.favour(input,e)*decoyFactor(input,e)*targetPacingFactor(input,e)
 end
 -- Teleport Field (harm.teleport; Christopher, 2026-11-03): the friend e fights in melee, the caster or
 -- an ally its action aims at, when e's weapon is no ranged one; nil when it fights none of them so.
@@ -851,9 +1082,10 @@ local function spelling(input)
     return false
 end
 -- Whether kiting is there to notice (M.kite): a melee enemy stands close and the caster has a
--- missile weapon to shoot with or a spell ready.
+-- missile weapon to shoot with or a spell ready, or is in Crisis Plan B.
 local function kiting(input)
-    return input.mind.weapons==true and #pressing(input)>0 and (shooting(input) or spelling(input))
+    return (input.mind.weapons==true and #pressing(input)>0 and (shooting(input) or spelling(input))) or
+        (defence.crisis(input) and #pressing(input)>0)
 end
 -- Whether damage can break option o as it is cast: a spell or ability with a casting time, cast
 -- where the caster stands; not a potion or other item, a weapon, a strike, a walk or a release
@@ -944,11 +1176,53 @@ local function positioning(input)
     end
     return false
 end
+-- Whether any tactical opportunity (decoySense, peel, rally, chokepoint, crisisPlanB) is active.
+local function creativeChance(input)
+    local m=input.mind
+    local frame=input.frame
+    local caster=frame.self
+    if m.decoySense==true and m.wit~='dull' and m.painless~=true then
+        local sawSummon,sawReal=false,false
+        for _,e in ipairs(frame.enemies) do
+            if type(e)=='table' and targeting.alive(e) then
+                if targeting.summoned(e) then sawSummon=true elseif e.statue~=true then sawReal=true end
+                if sawSummon and sawReal then return true end
+            end
+        end
+    end
+    local orderPeel=type(input.orders)=='table' and input.orders.peel==true
+    if (number(m.allyPeel) and m.allyPeel>0) or orderPeel then
+        for _,ally in ipairs(type(frame.allies)=='table' and frame.allies or {}) do
+            if type(ally)=='table' and ally.id~=caster.id and targeting.alive(ally) and not targeting.charmed(ally) and
+                (ids.caster(ally) or targeting.health(ally)<=M.peelWounded) then
+                for _,e in ipairs(frame.enemies) do
+                    if type(e)=='table' and targeting.alive(e) and
+                        ((e.actee~=nil and e.actee==ally.id) or
+                        (not threat.attack(e).ranged and targeting.distance(e,ally)<=M.peelRange)) then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    local orderRally=type(input.orders)=='table' and input.orders.rally==true
+    if (m.woundedRally==true or orderRally) and m.wit~='dull' and caster.raging~=true and
+        targeting.health(caster)<=M.rallyHealth and #pressing(input)>0 then
+        for _,ally in ipairs(type(frame.allies)=='table' and frame.allies or {}) do
+            if type(ally)=='table' and ally.id~=caster.id and targeting.alive(ally) and not targeting.disabled(ally) and
+                not targeting.charmed(ally) and (ids.divine(ally) or (not ids.caster(ally) and targeting.health(ally)>=0.7)) then
+                local d=targeting.distance(caster,ally)
+                if d>=M.rallyMinDist and d<=M.rallyMaxDist then return true end
+            end
+        end
+    end
+    if m.chokepoint==true and hasCrowdedTarget(input) then return true end
+    if defence.crisisReady(input) then return true end
+    return false
+end
+
 -- Draws once a decision whether the creature sees a tactic's chance (mind.tactics), and only when
--- there is one to see (an enemy casts, a jump into the fight is there, a debuff opens an enemy's
--- defences, a melee enemy close by can be stepped away from, a backstab is there, a walk into
--- position in the casting pause, an enemy the other side charmed to free, or a removal screen), so that other
--- decisions draw nothing. Without input.rng: when its chance is a half or more.
+-- there is one to see, so that other decisions draw nothing. Without input.rng: when >= 0.5.
 function M.notices(input)
     local p=number(input.mind.tactics) and input.mind.tactics or 1
     if p>=1 then return true end
@@ -958,22 +1232,43 @@ function M.notices(input)
         if type(e)=='table' and type(e.cast)=='table' then any=true;break end
     end
     if not any and not leaping(input) and not opener(input) and not kiting(input) and not stabbing(input) and
-        not positioning(input) and not freeing(input) and not removal.screening(input) then return false end
+        not positioning(input) and not freeing(input) and not removal.screening(input) and
+        not creativeChance(input) then return false end
     local rng=input.rng
     if not rng then return p>=0.5 end
     return rng:nextInt(1,1000)<=math.floor(p*1000+0.5)
 end
--- What breaking e's spell is worth to an attack whose damage lands how.at seconds from now with
--- chance how.chance, or whose hits come how.rate a round from how.from seconds on, less how.absorbed
--- hits that Mirror Images and Stoneskin take first: mind.interrupt for each level of the spell, times
--- the chance damage lands while the casting runs. Nothing when the creature does not see the chance
--- (M.tactical).
+-- What breaking e's spell is worth (humanized 3-tier antiCast, AI-01 #3):
+-- Requires antiCast ~= false, non-dull/non-painless mind, free casting aura, and human reaction
+-- delay when cast.elapsedSeconds is provided. When elapsedSeconds or tierMode is provided, normal
+-- perceives only casting (~2.0), clever identifies spell school (M.SCHOOL_LEVEL), and mastermind
+-- reads exact cast.level; legacy fixtures omitting elapsedSeconds keep c.level.
 function M.interruption(input,e,how)
     local c=type(e)=='table' and e.cast or nil
-    local per=number(input.mind.interrupt) and input.mind.interrupt or 0
-    if type(c)~='table' or per<=0 or not number(c.level) or c.level<=0 or not M.tactical(input) then return 0 end
+    local mind=type(input)=='table' and input.mind or nil
+    local per=mind and number(mind.interrupt) and mind.interrupt or 0
+    if type(c)~='table' or not mind or per<=0 or mind.antiCast==false or mind.wit=='dull' or
+        mind.painless==true or not M.tactical(input) then return 0 end
+    if type(input.frame)=='table' and type(input.frame.self)=='table' and
+        number(input.frame.self.aura) and input.frame.self.aura>M.auraLead then
+        return 0
+    end
+    if number(c.elapsedSeconds) then
+        local delay=number(mind.castReactionDelay) and mind.castReactionDelay or 0.4
+        if c.elapsedSeconds<delay then return 0 end
+    end
     local start,finish=M.castWindow(c)
     if not start then return 0 end
+    local lvl
+    if number(c.elapsedSeconds) or c.tierMode~=nil then
+        local tier=c.tierMode or mind.wit
+        if tier=='normal' then lvl=2.0
+        elseif tier=='clever' then lvl=M.SCHOOL_LEVEL[c.school] or 3.0
+        else lvl=number(c.level) and c.level>0 and c.level or 0 end
+    else
+        lvl=number(c.level) and c.level>0 and c.level or 0
+    end
+    if lvl<=0 then return 0 end
     local p
     if number(how.rate) then
         local from=math.max(number(how.from) and how.from or 0,start)
@@ -986,7 +1281,7 @@ function M.interruption(input,e,how)
         if not number(how.at) or how.at<start or how.at>=finish then return 0 end
         p=clamp(number(how.chance) and how.chance or 0,0,1)
     end
-    return per*c.level*p
+    return per*lvl*p
 end
 -- The chance a damage role hurts e at all: magic resistance, a saving throw that keeps all of it off
 -- (one for half still hurts) and the effect's own chance.
@@ -1022,6 +1317,15 @@ local function evaluate(input,row,spell,kind,mode,aim,ctx)
     local function breaks(roles,e,hp)
         if kind=='damage' and number(hp) and hp>0 then
             stop=stop+M.interruption(input,e,{at=land,chance=hurts(roles.damage,e)})
+        elseif kind=='disable' and input.mind.antiCast~=false and reaches(roles.disable) and
+            type(roles.disable.kinds)=='table' then
+            local cuts=false
+            for k in pairs(roles.disable.kinds) do
+                if M.INTERRUPT_DISABLES[k] then cuts=true;break end
+            end
+            if cuts then
+                stop=stop+M.interruption(input,e,{at=land,chance=sticks(roles.disable,e),disable=true})
+            end
         end
     end
     if mode=='creature' then
@@ -1099,8 +1403,29 @@ local function evaluate(input,row,spell,kind,mode,aim,ctx)
     end
     if worth<=0 then return nil,'no-worth' end
     if walk then worth=worth*weapons.paced(walk) end
-    worth=worth+stop
     local level=number(row.level) and row.level or number(spell.level) and spell.level or 1
+    if row.use then
+        local drive=number(input.mind.consumableDrive) and input.mind.consumableDrive or 1
+        worth=worth*drive
+    elseif effectiveDifficulty(input)>=5 and level>=6 and #hits>0 then
+        local byId={}
+        local hasReal=false
+        for _,e in ipairs(frame.enemies) do
+            if type(e)=='table' and targeting.alive(e) then
+                if e.id~=nil then byId[e.id]=e end
+                if e.statue~=true and not targeting.summoned(e) then hasReal=true end
+            end
+        end
+        if hasReal then
+            local allSummon=true
+            for _,hid in ipairs(hits) do
+                local he=byId[hid]
+                if not he or not targeting.summoned(he) then allSummon=false;break end
+            end
+            if allSummon then worth=worth*M.highCircleSummonFactor end
+        end
+    end
+    worth=worth+stop
     local share=row.use and 1 or slots(input)
     local cost=input.mind.economy*share*M.costPerLevel*level
     local option={resref=row.resref,kind=kind,mode=mode,worth=worth,cost=cost,score=worth-cost,hits=hits,slack=slack,
@@ -1274,13 +1599,16 @@ local function hitsOn(input,arms,raw,e,bs,absorbed)
         end
         if e.statue==true then worth=worth*M.statueShare end
         local plan=input.plan
-        if type(plan)=='table' and plan.focus==e.id then worth=worth*(1+input.mind.focusBonus*input.mind.coordination) end
-        worth=worth*orders.favour(input,e)
+        if leaderFocusAllowed(input) and plan.focus==e.id then
+            worth=worth*(1+input.mind.focusBonus*input.mind.coordination)
+        end
+        worth=worth*orders.favour(input,e)*decoyFactor(input,e)*peelFactor(input,e)*targetPacingFactor(input,e)
     end
     local best,weak=0,0
     for _,x in ipairs(conditions) do
         if x.debuff then
-            weak=math.max(weak,harm.debuff(x.role,e,facing(input,nil),input.tables)*orders.favour(input,e)*math.min(1,x.times))
+            weak=math.max(weak,harm.debuff(x.role,e,facing(input,nil),input.tables)*orders.favour(input,e)*
+                decoyFactor(input,e)*targetPacingFactor(input,e)*math.min(1,x.times))
         else best=math.max(best,disableOn(input,{resref=arms.item or ''},x.role,e,floor)*math.min(1,x.times)) end
     end
     return worth+best+weak,expected
@@ -1471,7 +1799,8 @@ function M.options(input,rejected)
             end
         end
     end
-    if not away and input.mind.wit~='dull' and (not number(input.difficulty) or input.difficulty>=M.itemAttackMinDifficulty) then
+    local diff=effectiveDifficulty(input)
+    if not away and input.mind.wit~='dull' and diff>=M.itemAttackMinDifficulty then
         local seenItems={}
         for _,it in ipairs(type(input.items)=='table' and input.items or {}) do
             if type(it)=='table' and type(it.resref)=='string' and not seenItems[it.resref] and
@@ -1551,12 +1880,16 @@ function M.weaponOptions(input,rejected)
                 if worth>0 then
                     local cost=0
                     if not arms.ranged then
+                        worth=worth*crowdFactor(input,e)
                         walk=weapons.walk(caster,e)
                         if maxHp then cost=mind.caution*weapons.exposure(frame,e)/maxHp end
+                    elseif switch and arms.ammo and (arms.strike~=nil or (number(arms.enchantment) and arms.enchantment>0)) then
+                        local drive=number(mind.consumableDrive) and mind.consumableDrive or 1
+                        if drive~=1 then worth=worth*clamp(drive,0.4,1.25) end
                     end
                     local delay=walk+taking
                     worth=worth*weapons.paced(delay)
-                    local stop=expected>0 and M.interruption(input,e,{from=delay,rate=raw,absorbed=absorbed}) or 0
+                    local stop=expected>0 and M.interruption(input,e,{from=delay,rate=raw,absorbed=absorbed,ranged=arms.ranged or nil}) or 0
                     worth=worth+stop
                     out[#out+1]={resref=arms.item or 'WEAPON',kind='weapon',mode='creature',target=e.id,worth=worth,
                         cost=cost,score=worth-cost,hits={e.id},slack=0,expected={[e.id]=expected},speed=0,
@@ -1723,13 +2056,15 @@ function M.kite(input,rejected,best)
         targeting.has(caster.state,UNSEEN) or type(caster.charge)=='table' or weaponsOut(input) then return nil end
     local close=pressing(input)
     if #close==0 then return nil end
+    local inCrisis=defence.crisis(input)
     local cast=breakable(best) and best or nil
-    if not cast and not shooting(input) then reject('no-ranged');return nil end
+    if not cast and not shooting(input) and not inCrisis then reject('no-ranged');return nil end
     -- A creature whose body shoots steps back to use it by its kind, not by its wit.
     local instinct=input.mind.bodyRetreat==true and shooting(input,true)
     if not instinct and not M.tactical(input) then reject('unnoticed');return nil end
     if blocked(input,'kite') then reject('blocked');return nil end
-    if number(input.kited) and not (number(input.tick) and input.tick-input.kited>=M.kiteGap*M.ticksPerSecond) then
+    local gap=inCrisis and M.kiteGap/2 or M.kiteGap
+    if number(input.kited) and not (number(input.tick) and input.tick-input.kited>=gap*M.ticksPerSecond) then
         reject('recent');return nil
     end
     local here=weapons.meleeAt(frame,caster)
@@ -1737,6 +2072,12 @@ function M.kite(input,rejected,best)
     local start=number(caster.aura) and caster.aura>0 and caster.aura or 0
     local brokenHere=cast and 1-math.exp(-meleeHits(input,caster,start,seconds,0)) or 0
     if here<=0 and brokenHere<=0 then reject('no-harm');return nil end
+    local adjacent=0
+    for _,o in ipairs(close) do
+        if targeting.distance(caster,o)<=threat.reach+16 then adjacent=adjacent+1 end
+    end
+    local fastAnchor=type(best)=='table' and best.crisisPlanB==true and
+        (best.use==true or (number(best.speed) and best.speed<=2))
     local far=(number(caster.speed) and caster.speed>0 and caster.speed or zones.walkSpeed)*M.kiteSeconds
     local ax,ay=0,0
     for _,o in ipairs(close) do
@@ -1759,7 +2100,14 @@ function M.kite(input,rejected,best)
             for _,o in ipairs(frame.enemies) do
                 if type(o)=='table' and targeting.alive(o) then nearest=math.min(nearest,targeting.distance(o,p)) end
             end
-            local worth=input.mind.caution*(here-weapons.meleeAt(frame,p))/maxHp*share+zones.delta(input,p)
+            local there=weapons.meleeAt(frame,p)
+            local worth=input.mind.caution*(here-there)/maxHp*share+zones.delta(input,p)
+            -- Geometry-aware Crisis Plan B: when boxed in with an instant/speed<=2 anchor ready,
+            -- in-place survival anchors win; boost bounded 4s kite only when no fast anchor holds
+            -- or an open escape lane cleanly drops melee exposure.
+            if inCrisis and there<here and not (fastAnchor and adjacent>0) then
+                worth=worth+(there<=0 and 0.30 or 0.20)
+            end
             local broken=0
             if cast then
                 broken=1-math.exp(-meleeHits(input,p,math.max(M.kiteSeconds,start),seconds,M.react))
@@ -1780,7 +2128,89 @@ function M.kite(input,rejected,best)
     for i=2,math.min(#steps,5) do if steps[i].worth>0 then exits[#exits+1]=steps[i].point end end
     return {resref='KITE',kind='kite',mode='point',point=step.point,worth=step.worth,cost=0,score=step.worth,hits={},
         slack=0,speed=0,walk=M.kiteSeconds,exits=exits,cast=cast and cast.resref or nil,
-        breaks=cast and {here=brokenHere,after=step.broken} or nil}
+        breaks=cast and {here=brokenHere,after=step.broken} or nil,crisisPlanB=inCrisis or nil}
+end
+
+-- Wounded-ally rally (AI-01 #2): OFF by default; active only via orders.rally == true or
+-- explicit mind.woundedRally == true.
+function M.rally(input,rejected)
+    local function reject(why) if rejected then rejected['rally-'..why]=(rejected['rally-'..why] or 0)+1 end end
+    local frame=input.frame
+    local caster=frame.self
+    local mind=input.mind
+    local orderRally=type(input.orders)=='table' and input.orders.rally==true
+    if type(mind)~='table' or (mind.woundedRally~=true and not orderRally) or mind.wit=='dull' or mind.painless==true then
+        return nil
+    end
+    local maxHp=number(caster.maxHp) and caster.maxHp>0 and caster.maxHp or nil
+    if not maxHp or not number(caster.x) or not number(caster.y) or caster.raging==true or caster.rooted==true or
+        targeting.has(caster.state,UNSEEN) or type(caster.charge)=='table' or weaponsOut(input) then return nil end
+    if targeting.health(caster)>M.rallyHealth then return nil end
+    local close=pressing(input)
+    if #close==0 then return nil end
+    if not M.tactical(input) then reject('unnoticed');return nil end
+    if blocked(input,'rally') then reject('blocked');return nil end
+    if number(input.rallied) and not (number(input.tick) and input.tick-input.rallied>=M.rallyGap*M.ticksPerSecond) then
+        reject('recent');return nil
+    end
+    local here=weapons.meleeAt(frame,caster)
+    if here<=0 then reject('no-harm');return nil end
+    local ax,ay=0,0
+    for _,o in ipairs(close) do
+        local dx,dy=offset(o,caster)
+        local d=math.sqrt(dx*dx+dy*dy)
+        if d>0 then ax,ay=ax+dx/d,ay+dy/d end
+    end
+    local norm=math.sqrt(ax*ax+ay*ay)
+    local ux,uy=norm>1e-9 and ax/norm or 0,norm>1e-9 and ay/norm or 0
+    local speed=weapons.speed(caster)
+    local best
+    for _,ally in ipairs(type(frame.allies)=='table' and frame.allies or {}) do
+        if type(ally)=='table' and ally.id~=caster.id and targeting.alive(ally) and not targeting.disabled(ally) and
+            not targeting.charmed(ally) and number(ally.x) and number(ally.y) then
+            local isHealer=ids.divine(ally)
+            local protector=(not ids.caster(ally)) and targeting.health(ally)>=0.7
+            if isHealer or protector then
+                local dist=targeting.distance(caster,ally)
+                if dist>=M.rallyMinDist and dist<=M.rallyMaxDist then
+                    local cand={
+                        {x=math.floor(ally.x+ux*36+0.5),y=math.floor(ally.y+uy*27+0.5)},
+                        {x=math.floor(ally.x+0.5),y=math.floor(ally.y+0.5)},
+                        {x=math.floor(ally.x-uy*36+0.5),y=math.floor(ally.y+ux*27+0.5)},
+                    }
+                    local picked,exits=nil,{}
+                    for _,p in ipairs(cand) do
+                        if p.x>=0 and p.y>=0 then
+                            local there=weapons.meleeAt(frame,p)
+                            if there<here then
+                                local walk=math.min(M.rallySeconds,targeting.distance(caster,p)/speed)
+                                local share=math.min(1,walk/M.ROUND)
+                                local worth=mind.caution*(here-there)/maxHp*share+(isHealer and M.rallyHealerBonus or 0.15)+
+                                    zones.delta(input,p)
+                                if worth>0 then
+                                    if not picked or worth>picked.worth then
+                                        if picked then exits[#exits+1]=picked.point end
+                                        picked={point=p,worth=worth,walk=walk}
+                                    else
+                                        exits[#exits+1]=p
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if picked and (not best or picked.worth>best.worth or
+                        (picked.worth==best.worth and ally.id<best.ally.id)) then
+                        best={ally=ally,isHealer=isHealer,point=picked.point,exits=exits,
+                            worth=picked.worth,walk=picked.walk}
+                    end
+                end
+            end
+        end
+    end
+    if not best then reject('no-ally');return nil end
+    return {resref='RALLY',kind='rally',mode='point',point=best.point,exits=best.exits,worth=best.worth,
+        cost=0,score=best.worth,hits={},slack=0,speed=0,walk=best.walk,toward=best.ally.id,
+        healer=best.isHealer or nil}
 end
 
 -- Positioning (see the top): while the casting aura runs (aura: its seconds left), a walk toward
@@ -1824,7 +2254,8 @@ function M.position(input,o,aura,rejected)
     if walked<M.positionMin then reject('short');return nil end
     local moved=walked/speed
     local raw=(o.worth-(number(o.interrupt) and o.interrupt or 0))/weapons.paced(o.walk)
-    local worth=raw*(weapons.paced(math.max(0,o.walk-moved))-weapons.paced(o.walk))+zones.delta(input,spot)
+    local worth=raw*(weapons.paced(math.max(0,o.walk-moved))-weapons.paced(o.walk))+zones.delta(input,spot)+
+        reactive.spacingBias(input,spot)
     if worth<=0 then reject('no-worth');return nil end
     return {resref='POSITION',kind='position',mode='point',point=spot,worth=worth,cost=0,score=worth,hits={},
         slack=0,speed=0,walk=moved,cast=o.resref,toward=o.target}
@@ -2032,14 +2463,83 @@ local function pick(input)
             options[#options+1]=o
         end
     end
+    local inCrisis=defence.crisis(input)
+    local drive=number(mind.consumableDrive) and mind.consumableDrive or 1
     readying(M.options(ready or input,rejected))
     readying(defence.options(ready or input,rejected))
-    for _,o in ipairs(care.options(input,rejected)) do options[#options+1]=o end
+    for _,o in ipairs(care.options(input,rejected)) do
+        if o.use then
+            o.worth=o.worth*drive
+            if inCrisis and o.kind=='heal' then
+                o.worth=o.worth+defence.crisisBoost
+                o.crisis=true;o.crisisPlanB=true
+            end
+            o.score=o.worth-o.cost
+        end
+        options[#options+1]=o
+    end
     readying(summons.options(ready or input,rejected))
     for _,o in ipairs(removal.options(input,rejected,function(s) return M.attack(s)~=nil end)) do options[#options+1]=o end
     if mind.weapons then
         for _,o in ipairs(M.jumpOptions(input,rejected)) do options[#options+1]=o end
     end
+    -- Emergency teleport escape during Hard/Insane Mage Plan B when pressed in melee.
+    if inCrisis and type(input.teleports)=='table' and #input.teleports>0 and not weaponsOut(input) and
+        input.frame.self.rooted~=true then
+        local self=input.frame.self
+        local here=weapons.meleeAt(input.frame,self)
+        if here>0 and #pressing(input)>0 then
+            local ax,ay=0,0
+            for _,e in ipairs(pressing(input)) do
+                local dx,dy=offset(e,self)
+                local d=math.sqrt(dx*dx+dy*dy)
+                if d>0 then ax,ay=ax+dx/d,ay+dy/d end
+            end
+            local n=math.sqrt(ax*ax+ay*ay)
+            if n>1e-9 then
+                local spot={x=math.max(0,math.floor(self.x+ax/n*240+0.5)),
+                    y=math.max(0,math.floor(self.y+ay/n*180+0.5))}
+                local chosen
+                for _,o in ipairs(input.teleports) do
+                    if type(o)=='table' and type(o.resref)=='string' and number(o.range) and o.range>0 then
+                        local gap=(o.innate and search.jumpGap or search.jumpSlotGap)*M.ticksPerSecond
+                        local recent=number(input.jumped) and not (number(input.tick) and input.tick-input.jumped>=gap)
+                        if not recent and (not chosen or (o.innate and not chosen.innate) or
+                            ((o.innate==chosen.innate) and (o.level or 9)<(chosen.level or 9))) then
+                            chosen=o
+                        end
+                    end
+                end
+                if chosen then
+                    local d=targeting.distance(self,spot)
+                    local at=spot
+                    if d>chosen.range and d>0 then
+                        local k=chosen.range/d
+                        at={x=math.floor(self.x+(spot.x-self.x)*k+0.5),y=math.floor(self.y+(spot.y-self.y)*k+0.5)}
+                    end
+                    if at.x>=0 and at.y>=0 and not zones.blocksPoint(input,at) and
+                        weapons.meleeAt(input.frame,at)<here then
+                        local lvl=number(chosen.level) and chosen.level or 1
+                        local cost=mind.economy*slots(input)*M.costPerLevel*lvl
+                        local w=0.45+defence.crisisBoost
+                        options[#options+1]={resref=chosen.resref,kind='teleport',mode='point',point=at,worth=w,
+                            cost=cost,score=w-cost,hits={},slack=0,speed=number(chosen.speed) and chosen.speed or 0,
+                            level=lvl,innate=chosen.innate,crisis=true,crisisPlanB=true}
+                    end
+                end
+            end
+        end
+    end
+    local burstAction,burstMap=reactive.evaluateBurst(input)
+    local resorted=false
+    if next(burstMap)~=nil then
+        for _,o in ipairs(options) do
+            local bonus=reactive.burstBonus(input,o,burstMap)
+            if bonus>0 then o.worth=o.worth+bonus;o.score=o.worth-o.cost;o.burstCounter=true;resorted=true end
+        end
+    end
+    if burstAction then options[#options+1]=burstAction;resorted=true end
+    if resorted then table.sort(options,better) end
     -- A weapon attack spends nothing: it needs no minimum worth, and it is taken over a spell
     -- only when it is worth more. Going behind an enemy first is one of them.
     local swings=mind.weapons and M.weaponOptions(input,rejected) or {}
@@ -2075,14 +2575,21 @@ local function pick(input)
     -- part past the casting aura, which the cast waits for anyway (SCS's mages step away while their
     -- casting pause runs, [src] mage/ssl/meleeblocks/standard_mage.ssl).
     local kite=mind.weapons and M.kite(input,rejected,options[1])
-    if kite then
+    local rally=M.rally(input,rejected)
+    local retreat=kite
+    local retreatWhy='kite'
+    if rally and (not retreat or rally.score>retreat.score) then
+        retreat,retreatWhy=rally,'rally'
+    end
+    if retreat then
         local best=options[1] and number(options[1].score) and math.max(0,options[1].score) or 0
-        local share=math.min(1,M.kiteSeconds/M.ROUND)
-        local held=busy and math.max(0,math.min(M.ROUND,M.kiteSeconds)-aura)/M.ROUND or share
-        if kite.score>math.max(value*share,best*held) then
+        local span=retreat.walk or M.kiteSeconds
+        local share=math.min(1,span/M.ROUND)
+        local held=busy and math.max(0,math.min(M.ROUND,span)-aura)/M.ROUND or share
+        if retreat.score>math.max(value*share,best*held) then
             local list=all()
-            table.insert(list,1,kite)
-            return kite,'kite',list
+            table.insert(list,1,retreat)
+            return retreat,retreatWhy,list
         end
     end
     -- While the aura runs, casts and drinks wait for it. An attack now holds the best of them back
@@ -2093,6 +2600,7 @@ local function pick(input)
         local best=options[1] and number(options[1].score) and math.max(0,options[1].score) or 0
         local swung=swinging and value-best*math.max(0,M.ROUND-aura)/M.ROUND or 0
         local step=casts(input,options[1],swing,swinging) and M.position(input,options[1],aura,rejected)
+        if not step then step=reactive.spacingStep(input) end
         if step and step.score>math.max(0,swung) then
             local list=all()
             table.insert(list,1,step)
@@ -2111,6 +2619,8 @@ local function pick(input)
     end
     if #options==0 then
         if swinging then return swing,'weapon',all() end
+        local space=reactive.spacingStep(input)
+        if space then return space,'position',{space} end
         return M.wait(M.idle),'no-option',options,rejected
     end
     -- Under Improved Alacrity a slow spell waits while a quick one reaches the minimum worth
@@ -2149,6 +2659,8 @@ local function pick(input)
             if o.score<=0 then break end
             if not o.ready then return o,'weak',options end
         end
+        local space=reactive.spacingStep(input)
+        if space then return space,'position',{space} end
         return M.wait(M.idle),'nothing-good',options,rejected
     end
     if swing and swing.score>best.score then return attack() end
@@ -2180,9 +2692,33 @@ function M.decide(input)
     if view.slots==nil then view.slots=M.slotShare(input) end
     if view.ordered==nil then view.ordered=orders.of(view) or false end
     if view.tactical==nil then view.tactical=M.notices(view) end
+    if view.crisis==nil then view.crisis=defence.crisis(view) end
+    if view.chokepointOk==nil and view.mind.chokepoint==true and view.tactical and
+        number(view.mind.chokepointChance) and view.mind.chokepointChance>0 and view.mind.chokepointChance<1 and
+        hasCrowdedTarget(view) then
+        view.chokepointOk=view.rng and
+            (view.rng:nextInt(1,1000)<=math.floor(view.mind.chokepointChance*1000+0.5)) or
+            (view.mind.chokepointChance>=0.5)
+    end
     input=view
+    local proj=reactive.evaluateProjectiles(input)
+    local castingNow=number(input.frame.self.castingRemaining) and input.frame.self.castingRemaining>0
+    if castingNow and proj and proj.abortCast==true then
+        return proj,proj.reason,{proj}
+    end
+    if not castingNow and proj then
+        local escape=zones.active(input) and zones.escape(input) or nil
+        if escape and (escape.forced or escape.worth>math.max(0,proj.worth)) then
+            return escape,'escape',{escape,proj}
+        end
+        return proj,proj.reason,{proj}
+    end
     local d,why,options,rejected=pick(input)
     if d and orders.on(input,d) then d.ordered=true end
+    if d and input.crisis==true and (d.crisisPlanB or d.crisis or d.kind=='kite' or d.kind=='teleport' or
+        d.kind=='defence' or (d.kind=='heal' and d.use)) then
+        d.crisisPlanB=true
+    end
     local escape=zones.active(input) and zones.escape(input) or nil
     if escape then
         local score=d and number(d.score) and d.score or 0

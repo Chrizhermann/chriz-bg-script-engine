@@ -89,7 +89,7 @@ local function extra(v)
     return resref(v.cast) and resref(v.spend)
 end
 local function level(v) return number(v) and v>=1 and v<=5 and v==math.floor(v) end
-local CONDITIONS={seen=true,hp75=true,hp50=true,emergency=true}
+local CONDITIONS={seen=true,hp75=true,hp50=true,emergency=true,['ward-broken']=true}
 local function validSpellList(v,minN,maxN)
     if type(v)~='table' or #v<minN or #v>maxN then return false end
     for i,s in pairs(v) do if type(i)~='number' or not resref(s) then return false end end
@@ -148,8 +148,11 @@ function M.check(o)
             elseif not selector(v) then return false,'target' end
         elseif k=='always' then
             if type(v)~='boolean' then return false,'always' end
-        elseif k=='guard' or k=='hide' or k=='prep' or k=='doors' or k=='leave' or k=='ruthless' then
+        elseif k=='guard' or k=='hide' or k=='prep' or k=='doors' or k=='leave' or k=='ruthless' or
+            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' then
             if type(v)~='boolean' then return false,k end
+        elseif k=='reflex' then
+            if v~='none' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
         elseif k=='await' then
             if v~='guard' and v~='post' and v~='stand' then return false,k end
         elseif k=='insight' then

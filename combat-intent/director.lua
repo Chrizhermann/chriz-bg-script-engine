@@ -8,6 +8,8 @@
 -- member's own cast starts, it advises keeping the target or taking another one, and the
 -- adapter re-checks before it changes anything. Plain values only; nothing survives a load.
 local targeting=require('combat-intent.targeting')
+local mind=require('combat-intent.mind')
+local calls=require('combat-intent.calls')
 local values=require('kernel.manifest')
 local M={}
 -- Game ticks, 15 a second. A member that has not checked in for memberTicks has left; what a
@@ -34,11 +36,37 @@ local M={}
 -- party's last living member while the party's mage, dead for three seconds, still counted).
 M.defaults={memberTicks=150,enemyTicks=90,reserveTicks=225,graceTicks=30,claimTicks=60,forgetTicks=450,
     headingMin=5,headingTicks=45,logCapacity=256,families={mage=true,priest=true,fighter=true,monster=true},
-    awayTicks=450,awaitTicks=4500,removalTicks=15,foeLimit=1024,groupRadius=560,combatRadius=1200,alertTicks=900}
+    awayTicks=450,awaitTicks=4500,removalTicks=15,foeLimit=1024,groupRadius=560,combatRadius=1200,alertTicks=900,
+    confusionTicks=90,spacingRadius=200,difficulty=3,decoySense=true}
 M.ticksPerSecond=15
+
+local STATE_SILENCED=0x1000
+local CASTER_CLASS_NAMES={MAGE=true,CLERIC=true,DRUID=true,BARD=true,SORCERER=true,SHAMAN=true,
+    FIGHTER_MAGE=true,FIGHTER_CLERIC=true,FIGHTER_MAGE_THIEF=true,MAGE_THIEF=true,CLERIC_MAGE=true,
+    CLERIC_THIEF=true,FIGHTER_MAGE_CLERIC=true,CLERIC_RANGER=true}
+local CASTER_CLASS_IDS={[1]=true,[3]=true,[5]=true,[7]=true,[8]=true,[10]=true,[11]=true,[13]=true,
+    [14]=true,[15]=true,[17]=true,[18]=true,[19]=true,[21]=true}
+local WIT_FALLBACK_SCORE={mastermind=92,clever=68,normal=38,dull=12}
 
 local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
 local function id(v) return number(v) and v>=0 and v%1==0 end
+local function clampDiff(d)
+    if not number(d) then return 3 end
+    local n=math.floor(d)
+    if n<1 then return 1 elseif n>5 then return 5 end
+    return n
+end
+local function isEnemyCaster(e)
+    if type(e)~='table' then return false end
+    if e.caster==true or targeting.casting(e) or type(e.cast)=='table' then return true end
+    if type(e.class)=='string' and CASTER_CLASS_NAMES[e.class:upper()] then return true end
+    local ids=e.ids
+    if type(ids)=='table' then
+        if type(ids.class)=='string' and CASTER_CLASS_NAMES[ids.class:upper()] then return true end
+        if CASTER_CLASS_IDS[ids.class] then return true end
+    end
+    return false
+end
 
 function M.new(config)
     config=config or {}
@@ -47,11 +75,12 @@ function M.new(config)
     local area=type(config.area)=='string' and config.area or ''
     local sink=type(config.sink)=='function' and config.sink or nil
     local members,enemies,reservations,attempts,curses={},{},{},{},{}
-    local foes,foeCount,away={},0,{}
+    local foes,foeCount,away,immunities={},0,{},{}
     local focus,groupFocus,lastTick=nil,{},nil
     local log,nextRow,size={},1,0
     local counts={checkIns=0,advice=0,redirects=0,keeps=0,focusChanges=0,focusLost=0,attempts=0,ended=0,
-        released=0,sinkErrors=0,away=0,back=0,awayEnded=0,gone=0,alerts=0}
+        released=0,sinkErrors=0,away=0,back=0,awayEnded=0,gone=0,alerts=0,
+        leaderChanges=0,confusionEvents=0,immunitiesRecorded=0}
     local api={}
 
     local function record(row)
@@ -160,6 +189,95 @@ function M.new(config)
         end
         return false
     end
+    -- Whether leader and follower are within calls.lua earshot (in addition to linked).
+    local function inEarshot(leader,follower)
+        if not leader or not follower then return false end
+        if not (number(leader.x) and number(leader.y) and number(follower.x) and number(follower.y)) then return true end
+        local prof=calls.profileOf(leader,leader.orders)
+        local p=calls.CONFIG.profiles[prof] or calls.CONFIG.profiles.warband
+        local r=(p.radiusByDifficulty and p.radiusByDifficulty[clampDiff(o.difficulty)]) or 700
+        return targeting.distance(leader,follower)<=r
+    end
+    local function isMindlessOrFeral(m)
+        if not m then return false end
+        if type(m.orders)=='table' and (m.orders.call=='warband' or m.orders.call=='map') then return false end
+        if m.painless==true or m.feral==true then return true end
+        local g=m.group or mind.group(m)
+        return g=='mindless' or g=='feral'
+    end
+    local function isPrimaryLeader(m)
+        if not m or m.alive==false or m.disabled or m.silenced then return false end
+        return m.wit=='mastermind' or m.wit=='clever' or (type(m.orders)=='table' and m.orders.leader==true)
+    end
+    local function isDeputyCandidate(m)
+        if not m or m.alive==false or m.disabled or m.silenced then return false end
+        return isPrimaryLeader(m) or (type(m.orders)=='table' and m.orders.deputy==true)
+    end
+    local function leaderRankScore(m)
+        local base=number(m.witScore) and m.witScore or WIT_FALLBACK_SCORE[m.wit] or 45
+        if isPrimaryLeader(m) then base=base+1000 end
+        return base
+    end
+    local function triggerConfusion(leaderId,tick)
+        local ml=members[leaderId]
+        if not ml or not ml.wasActiveLeader then return end
+        ml.wasActiveLeader=false
+        ml.activeLeaderId=nil
+        local untilTick=tick+(o.confusionTicks or 90)
+        for k,mk in pairs(members) do
+            if k==leaderId or mk.activeLeaderId==leaderId or linked(leaderId,k,tick) then
+                if not mk.confusedUntil or untilTick>mk.confusedUntil then
+                    mk.confusedUntil=untilTick
+                end
+                mk.activeLeaderId=nil
+                mk.deputyUnlocked=true
+            end
+        end
+        counts.confusionEvents=counts.confusionEvents+1
+        record({kind='leader-confusion',tick=tick,leader=leaderId,confusedUntil=untilTick})
+    end
+    local function resolveLeader(tick,member)
+        local ref=member and members[member] or nil
+        local confusedUntil=nil
+        local deputyUnlocked=false
+        for k,mk in pairs(members) do
+            if tick>=mk.lastTick and tick-mk.lastTick<=o.memberTicks and linked(member,k,tick) then
+                if mk.confusedUntil and tick<mk.confusedUntil then
+                    if not confusedUntil or mk.confusedUntil>confusedUntil then confusedUntil=mk.confusedUntil end
+                elseif mk.confusedUntil and tick>=mk.confusedUntil then
+                    mk.confusedUntil=nil
+                end
+                if mk.deputyUnlocked then deputyUnlocked=true end
+            end
+        end
+        if confusedUntil and tick<confusedUntil then
+            return nil,false,confusedUntil
+        end
+        local bestId,bestScore=nil,-1
+        for k,mk in pairs(members) do
+            if tick>=mk.lastTick and tick-mk.lastTick<=o.memberTicks and linked(member,k,tick) then
+                local ok=(deputyUnlocked and isDeputyCandidate(mk)) or isPrimaryLeader(mk)
+                if ok and (not ref or k==member or inEarshot(mk,ref)) then
+                    local sc=leaderRankScore(mk)
+                    if bestId==nil or sc>bestScore or (sc==bestScore and k<bestId) then
+                        bestId,bestScore=k,sc
+                    end
+                end
+            end
+        end
+        if bestId~=nil then
+            members[bestId].wasActiveLeader=true
+            for k,mk in pairs(members) do
+                if tick>=mk.lastTick and tick-mk.lastTick<=o.memberTicks and linked(member,k,tick) then
+                    if not ref or k==member or inEarshot(members[bestId],mk) then
+                        mk.activeLeaderId=bestId
+                    end
+                end
+            end
+            return bestId,true,nil
+        end
+        return nil,false,nil
+    end
     local function seenByLinked(map,member,tick,recentOnly)
         if member==nil then
             if not recentOnly then return true end
@@ -223,14 +341,51 @@ function M.new(config)
         if n>0 then counts.alerts=counts.alerts+1 end
         return n
     end
-    -- member = {id, family}; frame = the member's plain perception frame.
+    function api:setDecoySense(value) o.decoySense=(value==true) end
+    function api:setDifficulty(d) if number(d) then o.difficulty=clampDiff(d) end end
+    function api:recordImmunity(member,enemyId,spellResref,tick)
+        local mid=type(member)=='table' and member.id or member
+        if not id(enemyId) or type(spellResref)~='string' or spellResref=='' or not number(tick) then return false end
+        clock(tick)
+        local res=spellResref:upper()
+        immunities[enemyId]=immunities[enemyId] or {}
+        immunities[enemyId][res]={by=id(mid) and mid or nil,tick=tick}
+        counts.immunitiesRecorded=counts.immunitiesRecorded+1
+        return true
+    end
+    -- member = {id, family, wit?, witScore?, silenced?, disabled?, race?, general?, class?, orders?, target?};
+    -- frame = the member's plain perception frame.
     function api:checkIn(member,frame)
         if type(member)~='table' or not id(member.id) or type(frame)~='table' or not number(frame.tick) or
             type(frame.self)~='table' then return false end
         local tick=frame.tick;clock(tick)
+        if number(frame.difficulty) then o.difficulty=clampDiff(frame.difficulty)
+        elseif number(member.difficulty) then o.difficulty=clampDiff(member.difficulty) end
         local m=members[member.id] or {}
-        m.family=member.family;m.lastTick=tick;m.x=frame.self.x;m.y=frame.self.y
+        local s=frame.self
+        m.family=member.family;m.lastTick=tick;m.x=s.x;m.y=s.y
+        if member.wit~=nil then m.wit=member.wit elseif s.wit~=nil then m.wit=s.wit end
+        if number(member.witScore) then m.witScore=member.witScore elseif number(s.witScore) then m.witScore=s.witScore end
+        if member.race~=nil then m.race=member.race elseif s.race~=nil then m.race=s.race end
+        if member.general~=nil then m.general=member.general elseif s.general~=nil then m.general=s.general end
+        if member.class~=nil then m.class=member.class elseif s.class~=nil then m.class=s.class end
+        if member.orders~=nil then m.orders=member.orders elseif s.orders~=nil then m.orders=s.orders end
+        if member.group~=nil then m.group=member.group elseif s.group~=nil then m.group=s.group end
+        if member.painless~=nil then m.painless=member.painless==true elseif s.painless~=nil then m.painless=s.painless==true end
+        if member.feral~=nil then m.feral=member.feral==true elseif s.feral~=nil then m.feral=s.feral==true end
+        m.alive=targeting.alive(s)
+        local silenced=member.silenced==true or s.silenced==true or targeting.has(s.state,STATE_SILENCED)
+        local disabled=member.disabled==true or s.disabled==true or targeting.disabled(s) or not m.alive
+        m.silenced=silenced
+        m.disabled=disabled
+        local tgt=id(member.target) and member.target or (id(s.target) and s.target) or nil
+        m.target=tgt
         members[member.id]=m;counts.checkIns=counts.checkIns+1
+        if m.wasActiveLeader and (m.silenced or m.disabled or not m.alive) then
+            triggerConfusion(member.id,tick)
+        elseif isPrimaryLeader(m) and not (m.confusedUntil and tick<m.confusedUntil) then
+            m.wasActiveLeader=true
+        end
         for _,e in ipairs(type(frame.enemies)=='table' and frame.enemies or {}) do
             if id(e.id) then
                 m.engagedAt=tick
@@ -238,6 +393,10 @@ function M.new(config)
                 heading(seen,e,tick)
                 seen.lastTick=tick;seen.x,seen.y,seen.hp,seen.maxHp=e.x,e.y,e.hp,e.maxHp
                 seen.state,seen.held,seen.minHp,seen.statue=e.state,e.held,e.minHp,e.statue==true or nil
+                seen.summoned=(type(targeting.summoned)=='function' and targeting.summoned(e)) or
+                    (type(e.ids)=='table' and (e.ids.gender==6 or e.ids.gender==7 or e.ids.gender==9)) or
+                    (e.gender==6 or e.gender==7 or e.gender==9) or nil
+                seen.isCaster=isEnemyCaster(e) or nil
                 seen.seenBy[member.id]=tick;seen.origin=nil
                 enemies[e.id]=seen
                 if not foes[e.id] then
@@ -270,14 +429,27 @@ function M.new(config)
         return slot
     end
 
+    -- Whether any non-statue, non-summoned living foe is currently fresh, open and seen by a linked member.
+    local function hasRealTarget(tick,member)
+        for _,e in pairs(enemies) do
+            if fresh(e,tick) and open(e) and not e.statue and not e.summoned and
+                seenByLinked(e.seenBy,member,tick,true) then
+                return true
+            end
+        end
+        return false
+    end
+
     -- The focus target: kept while it lives, someone in the local group sees it and attacks can take
-    -- something from it; otherwise the enemy seen by the most linked members, then the most wounded
-    -- (by what it has above its minimum hit points), then the nearest to the members who see it.
+    -- something from it (unless decoySense is on and it is a summoned decoy while a real foe is open);
+    -- otherwise non-statues, then non-summons (under decoySense), then the enemy seen by the most linked
+    -- members, then the most wounded (by what it has above its minimum hit points), then the nearest.
     function api:focus(tick,member)
         local slot=focusSlot(member,tick)
         local cur=slot==0 and focus or groupFocus[slot]
         if cur and fresh(enemies[cur],tick) and open(enemies[cur]) and not enemies[cur].statue and
-            seenByLinked(enemies[cur].seenBy,member,tick,true) then
+            seenByLinked(enemies[cur].seenBy,member,tick,true) and
+            not (o.decoySense and enemies[cur].summoned and hasRealTarget(tick,member)) then
             return cur
         end
         local best,bestKey
@@ -291,7 +463,8 @@ function M.new(config)
                     end
                 end
                 if seen>0 then
-                    local k={e.statue and 0 or 1,seen,-targeting.room(e),-far/seen,-key}
+                    local k={e.statue and 0 or 1,o.decoySense and (e.summoned and 0 or 1) or 1,
+                        seen,-targeting.room(e),-far/seen,-key}
                     local better=bestKey==nil
                     for i=1,#k do
                         if better or k[i]~=bestKey[i] then better=better or k[i]>bestKey[i];break end
@@ -302,8 +475,8 @@ function M.new(config)
         end
         if best~=cur then
             counts.focusChanges=counts.focusChanges+1
-            record({kind='focus',tick=tick,target=best,previous=cur,seenBy=bestKey and bestKey[2],
-                health=bestKey and -bestKey[3]})
+            record({kind='focus',tick=tick,target=best,previous=cur,seenBy=bestKey and bestKey[3],
+                health=bestKey and -bestKey[4]})
             if slot==0 then focus=best else groupFocus[slot]=best;focus=best end
         end
         return slot==0 and focus or groupFocus[slot]
@@ -363,10 +536,11 @@ function M.new(config)
     end
 
     -- The group's plan as its members use it at tick: the focus target, who holds which disable
-    -- reservation, who casts which debuff at which enemy (cursed[target][spell]), and the foes in
-    -- play (inPlay[id]: every living enemy of the local group's picture; those out of play are not
-    -- in it). When member is omitted, returns the whole area's plan.
-    function api:plan(tick,member)
+    -- reservation, who casts which debuff at which enemy (cursed[target][spell]), the foes in
+    -- play (inPlay[id]), living-leader / confusion / deputy state (leaderId, leaderActive,
+    -- confusedUntil, obeysLeader), attackers[enemyId], sharedImmunities[enemyId][spell], and
+    -- Phase 2 anti-AoE spacingOrder. When member is omitted, returns the whole area's plan.
+    function api:plan(tick,member,difficulty)
         clock(tick)
         local reserved,cursed,inPlay={},{},{}
         for target,r in pairs(reservations) do
@@ -384,7 +558,81 @@ function M.new(config)
                 inPlay[key]=true
             end
         end
-        return {focus=api:focus(tick,member),reserved=reserved,cursed=cursed,inPlay=inPlay}
+        local leaderId,leaderActive,confusedUntil=resolveLeader(tick,member)
+        local obeysLeader=leaderActive
+        if member~=nil and members[member] and isMindlessOrFeral(members[member]) then
+            obeysLeader=false
+        end
+        local attackers={}
+        for k,mk in pairs(members) do
+            if tick>=mk.lastTick and tick-mk.lastTick<=o.memberTicks and mk.alive~=false and not mk.disabled and
+                linked(member,k,tick) and id(mk.target) and not (enemies[mk.target] and not targeting.alive(enemies[mk.target])) then
+                attackers[mk.target]=(attackers[mk.target] or 0)+1
+            end
+        end
+        local sharedImmunities={}
+        local effDiff=number(difficulty) and clampDiff(difficulty) or o.difficulty
+        if leaderActive and obeysLeader and effDiff>=4 then
+            for eid,smap in pairs(immunities) do
+                if not (enemies[eid] and not targeting.alive(enemies[eid])) then
+                    for sp,rec in pairs(smap) do
+                        if rec.by==nil or linked(member,rec.by,tick) then
+                            sharedImmunities[eid]=sharedImmunities[eid] or {}
+                            sharedImmunities[eid][sp]=true
+                        end
+                    end
+                end
+            end
+        end
+        local spacingOrder=nil
+        if leaderActive and obeysLeader then
+            local enemyCaster=false
+            for _,e in pairs(enemies) do
+                if fresh(e,tick) and e.isCaster and seenByLinked(e.seenBy,member,tick,true) then
+                    enemyCaster=true;break
+                end
+            end
+            if enemyCaster then
+                local vips={}
+                for k,mk in pairs(members) do
+                    if tick>=mk.lastTick and tick-mk.lastTick<=o.memberTicks and mk.alive~=false and not mk.disabled and
+                        number(mk.x) and number(mk.y) and linked(member,k,tick) then
+                        local isVip=(mk.family=='mage' or mk.family=='priest' or k==leaderId or
+                            mk.wit=='mastermind' or mk.wit=='clever' or
+                            (type(mk.orders)=='table' and (mk.orders.leader or mk.orders.deputy)))
+                        if isVip then vips[#vips+1]=mk end
+                    end
+                end
+                local rad=o.spacingRadius or 200
+                local clustered={}
+                for i=1,#vips do
+                    for j=1,#vips do
+                        if i~=j and targeting.distance(vips[i],vips[j])<=rad then
+                            clustered[#clustered+1]=vips[i]
+                            break
+                        end
+                    end
+                end
+                if #clustered>=2 then
+                    local sx,sy=0,0
+                    for _,v in ipairs(clustered) do sx=sx+v.x;sy=sy+v.y end
+                    spacingOrder={x=sx/#clustered,y=sy/#clustered,radius=rad}
+                end
+            end
+        end
+        return {
+            focus=api:focus(tick,member),
+            reserved=reserved,
+            cursed=cursed,
+            inPlay=inPlay,
+            leaderId=leaderId,
+            leaderActive=leaderActive,
+            confusedUntil=confusedUntil,
+            obeysLeader=obeysLeader,
+            attackers=attackers,
+            sharedImmunities=sharedImmunities,
+            spacingOrder=spacingOrder,
+        }
     end
 
     -- A member's cast has started at target (after any redirect). Any cast counts for the
@@ -484,11 +732,16 @@ function M.new(config)
                 record({kind='away',tick=tick,target=target,away='prison',x=spot and at.x or nil,y=spot and at.y or nil})
             end
         elseif kind==nil and at==nil then
+            if members[target] then
+                if members[target].wasActiveLeader then triggerConfusion(target,tick) end
+                finish(target,tick,'gone');members[target]=nil;attempts[target]=nil
+            end
             if a then gone(target,tick,'gone') end
             if enemies[target] then
                 enemies[target]=nil;counts.gone=counts.gone+1
                 record({kind='gone',tick=tick,target=target})
             end
+            immunities[target]=nil
             dropFocusTarget(target,tick,'gone')
         elseif a and a.kind=='maze' then
             local origin=a.seenBy
@@ -564,12 +817,15 @@ function M.new(config)
 
     function api:tick(tick)
         clock(tick)
+        local left={}
         for key,m in pairs(members) do
-            if tick-m.lastTick>o.memberTicks then
-                finish(key,tick,'member-left');members[key]=nil;attempts[key]=nil
-            end
+            if tick-m.lastTick>o.memberTicks then left[#left+1]=key end
         end
-        for key,e in pairs(enemies) do if tick-e.lastTick>o.forgetTicks then enemies[key]=nil end end
+        for _,key in ipairs(left) do
+            if members[key] and members[key].wasActiveLeader then triggerConfusion(key,tick) end
+            finish(key,tick,'member-left');members[key]=nil;attempts[key]=nil
+        end
+        for key,e in pairs(enemies) do if tick-e.lastTick>o.forgetTicks then enemies[key]=nil;immunities[key]=nil end end
         for key,a in pairs(away) do
             if tick-a.since>o.awaitTicks then gone(key,tick,'await')
             elseif tick-a.lastTick>o.awayTicks then gone(key,tick,'unseen') end
@@ -604,7 +860,7 @@ function M.new(config)
     end
     function api:invalidate(reason)
         members,enemies,reservations,attempts,curses,focus,groupFocus,lastTick={},{},{},{},{},nil,{},nil
-        foes,foeCount,away={},0,{}
+        foes,foeCount,away,immunities={},0,{},{}
         record({kind='invalidated',reason=reason})
     end
     function api:inspect()

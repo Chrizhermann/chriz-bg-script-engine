@@ -33,6 +33,11 @@ BEGIN
   LAF bgse_add_call_line STR_VAR bgse_key = ~kob_1~ bgse_text = ~Yip! Yip! Intruder - pack, come quick!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
   LAF bgse_add_call_line STR_VAR bgse_key = ~kob_2~ bgse_text = ~Kill-kill! More sticks and arrows here!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
   LAF bgse_add_call_line STR_VAR bgse_key = ~kob_3~ bgse_text = ~Aii! Big-folk! Help, help!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
+  LAF bgse_add_call_line STR_VAR bgse_key = ~ldr_dep_1~ bgse_text = ~Command falls to me - hold the line!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
+  LAF bgse_add_call_line STR_VAR bgse_key = ~ldr_foc_1~ bgse_text = ~Focus your attacks - bring that one down!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
+  LAF bgse_add_call_line STR_VAR bgse_key = ~ldr_foc_2~ bgse_text = ~Press the exposed target - strike now!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
+  LAF bgse_add_call_line STR_VAR bgse_key = ~ldr_int_1~ bgse_text = ~Disrupt that incantation!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
+  LAF bgse_add_call_line STR_VAR bgse_key = ~ldr_spr_1~ bgse_text = ~Spread out - watch their spellfire!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
   LAF bgse_add_call_line STR_VAR bgse_key = ~msq_fired~ bgse_text = ~Minor Sequencer - Fired~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
   LAF bgse_add_call_line STR_VAR bgse_key = ~ogl_1~ bgse_text = ~Smash them flat! Over here!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END
   LAF bgse_add_call_line STR_VAR bgse_key = ~ogl_2~ bgse_text = ~Little meat! Come pound them!~ bgse_acc = EVAL ~%bgse_call_strrefs%~ RET bgse_call_strrefs = bgse_acc END

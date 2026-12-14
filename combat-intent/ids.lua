@@ -76,13 +76,19 @@ end
 
 -- Whether the creature casts spells, by its class.
 function M.caster(creature)
-    return type(creature)=='table' and type(creature.ids)=='table' and M.CASTERS[creature.ids.class]==true
+    if type(creature)~='table' then return false end
+    local c=(type(creature.ids)=='table' and creature.ids.class) or creature.class
+    return c~=nil and M.CASTERS[c]==true
 end
 -- Whether it casts wizard spells, and whether it casts priest spells, by its class.
 function M.arcane(creature)
-    return type(creature)=='table' and type(creature.ids)=='table' and M.ARCANE[creature.ids.class]==true
+    if type(creature)~='table' then return false end
+    local c=(type(creature.ids)=='table' and creature.ids.class) or creature.class
+    return c~=nil and M.ARCANE[c]==true
 end
 function M.divine(creature)
-    return type(creature)=='table' and type(creature.ids)=='table' and M.DIVINE[creature.ids.class]==true
+    if type(creature)~='table' then return false end
+    local c=(type(creature.ids)=='table' and creature.ids.class) or creature.class
+    return c~=nil and M.DIVINE[c]==true
 end
 return M

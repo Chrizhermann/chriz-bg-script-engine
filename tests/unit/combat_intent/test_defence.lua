@@ -971,6 +971,15 @@ do
     assert(near(find(defence.options(f,{}),'TESTRAGE').worth,(2*0.75*11-2*0.75*10)*10/300))
     f.frame.self.weapon=sword({str=20,strExtra=0})
     assert(find(defence.options(f,{}),'TESTRAGE')==nil)
+    -- Sanctuary (opcode 153) shields against weapon/personal harm; crisisReady/crisis gates on difficulty>=4.
+    local sanc=spell('TESTSANC',1,{fx(153,{duration=60})},{target=5,speed=1})
+    assert(defence.shield(sanc.roles).sanctuary==true)
+    local sc=input({fighter(11,130)},{row('TESTSANC',sanc,1)})
+    assert(find(defence.options(sc,{}),'TESTSANC').worth>0)
+    sc.lastDefence=sc.tick-10;sc.interruptedAgo=1;sc.difficulty=3;sc.mind=mind.withWit(mind.new(),{step='mastermind',difficulty=3})
+    assert(not defence.crisis(sc))
+    sc.difficulty=4;sc.mind=mind.withWit(mind.new(),{step='mastermind',difficulty=4})
+    assert(defence.crisis(sc) and find(defence.options(sc,{}),'TESTSANC').crisisPlanB==true)
 end
 groups=groups+1
 

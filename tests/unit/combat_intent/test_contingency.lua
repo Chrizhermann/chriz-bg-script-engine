@@ -272,6 +272,16 @@ do
     assert(contingency.shouldTrigger(emerg,{alive=true,enemiesSeen=2,hpPct=90,nearestEnemyDist=181,skins=0,weaponWard=false})==false)
     assert(contingency.shouldTrigger(emerg,{alive=true,enemiesSeen=2,hpPct=90,nearestEnemyDist=180,skins=0,weaponWard=false})==true)
     assert(contingency.shouldTrigger(emerg,{alive=true,enemiesSeen=2,hpPct=50,nearestEnemyDist=400,skins=6,weaponWard=true})==true)
+
+    -- 'ward-broken': triggers when wardBroken==true or (hadWard==true and skins<=0 and not weaponWard),
+    -- strictly while alive and enemiesSeen > 0!
+    local wb={condition='ward-broken'}
+    assert(contingency.shouldTrigger(wb,{alive=false,enemiesSeen=1,wardBroken=true,hadWard=true,skins=0,weaponWard=false})==false)
+    assert(contingency.shouldTrigger(wb,{alive=true,enemiesSeen=0,wardBroken=true,hadWard=true,skins=0,weaponWard=false})==false)
+    assert(contingency.shouldTrigger(wb,{alive=true,enemiesSeen=1,wardBroken=false,hadWard=true,skins=3,weaponWard=false})==false)
+    assert(contingency.shouldTrigger(wb,{alive=true,enemiesSeen=1,wardBroken=false,hadWard=true,skins=0,weaponWard=true})==false)
+    assert(contingency.shouldTrigger(wb,{alive=true,enemiesSeen=1,wardBroken=false,hadWard=true,skins=0,weaponWard=false})==true)
+    assert(contingency.shouldTrigger(wb,{alive=true,enemiesSeen=1,wardBroken=true,hadWard=false,skins=0,weaponWard=false})==true)
 end
 groups=groups+1
 
