@@ -231,6 +231,7 @@ local backstab=require('combat-intent.backstab')
 local prep=require('combat-intent.prep')
 local prebuff=require('combat-intent.prebuff')
 local contingency=require('combat-intent.contingency')
+local reactive=require('combat-intent.reactive')
 local rngs=require('kernel.rng')
 local M={}
 M.firstcontact=require('combat-intent.firstcontact')
@@ -351,7 +352,7 @@ M.moveGrace=8
 M.moveMargin=30
 -- The decisions that walk to a point: a way out of a zone, a step away from melee enemies, a walk
 -- behind an enemy and a walk into position for the next cast.
-M.MOVES={escape=true,kite=true,flank=true,position=true}
+M.MOVES={escape=true,kite=true,flank=true,position=true,dodge=true}
 -- Of those, the ones whose worth the choice weighed for their own spot (see the top: blocked moves).
 -- Such a spot the search map moves further than snapSlack (a weapon's reach) lies in or beyond an
 -- obstacle, as the nearest open spot can lie anywhere around one (lab batch E8 v4: a step north
@@ -621,6 +622,10 @@ function M.new(g,options)
     local reader=options.reader or resources.new(g)
     local director=options.director
     local defaultMind=mind.new()
+    if type(options.tactics)=='table' then
+        local applied=mind.new(options.tactics)
+        if applied then defaultMind=applied end
+    end
     -- mindFor(sprite, family): the creature's profile (wit, below), or options.mindFor's.
     local mindFor
     -- Wit: on unless options.wit is false; overrides by creature file (mind.wit); each creature's
@@ -704,6 +709,8 @@ function M.new(g,options)
     local opener={done={},doneCount=0,longDone={},longCount=0,shortDone={},shortCount=0,
         loadouts={},loadoutCount=0,ctgFired={},chainFired={},seqSpent={},nativeAura={},
         firstContactSealed={}}
+    local w2={committed={},enemySeen={},crisisUsed={},interruptAt={},prevWards={},
+        wardBrokenAt={},reactiveCd={},lastCombat={},lastLeader={},lastFocus={}}
     function opener.sealFirstContact(sprite,id)
         opener.firstContactSealed[id]=true
         local setInt=rawget(g,'EEex_Sprite_SetLocalInt')
@@ -715,7 +722,7 @@ function M.new(g,options)
         weaponFailures=0,releases=0,heals=0,cures=0,potions=0,cared=0,uncared=0,summons=0,conjured=0,
         unconjured=0,removals=0,stripped=0,unstripped=0,wardFailures=0,revealed=0,unrevealed=0,landed=0,unlanded=0,
         jumps=0,debuffs=0,switches=0,kites=0,kited=0,flanks=0,flanked=0,replaced=0,positions=0,positioned=0,readies=0,
-        firstContacts=0,fightFailures=0,blocked=0,detours=0}
+        firstContacts=0,fightFailures=0,blocked=0,detours=0,dodges=0,reactiveWakeups=0}
     local reasons={}
     local log,nextRow,size={},1,0
     local root,sink,lastError,markError,guardError,weaponError,wardError,zoneError,witError,tableError,fightError
@@ -865,17 +872,21 @@ function M.new(g,options)
     -- Interrupting (combat-intent/choice.lua): each enemy in a cast damage can break carries it as
     -- cast: its spell, that spell's level and casting speed at the enemy's caster level, and the
     -- count of its casting aura (sense.casting). An enemy whose cast cannot be read carries none.
-    local function casts(frame)
+    local function casts(frame,tick)
+        local at=tick or now()
         for _,e in ipairs(frame.enemies) do
             local object=get(e.id)
             local ok,c
-            if object then ok,c=pcall(sense.casting,g,object) end
+            if object then ok,c=pcall(sense.casting,g,object,at,readings,reader) end
             if ok and c then
                 local read,level=pcall(g.EEex_Sprite_GetCasterLevelForSpell,object,c.resref,false)
                 if not read or type(level)~='number' or level<1 then level=1 end
                 local spell=classify(c.resref,level)
-                if spell and type(spell.level)=='number' then
-                    e.cast={resref=c.resref,level=spell.level,speed=type(spell.speed)=='number' and spell.speed or 0,timer=c.timer}
+                local lvl=(spell and type(spell.level)=='number' and spell.level) or c.level
+                if type(lvl)=='number' then
+                    e.cast={resref=c.resref,level=lvl,school=c.school or (spell and spell.school),
+                        speed=(spell and type(spell.speed)=='number' and spell.speed) or c.speed or 0,
+                        timer=c.timer,startedAt=c.startedAt,elapsedSeconds=c.elapsedSeconds}
                 end
             end
         end
@@ -1186,11 +1197,19 @@ function M.new(g,options)
     -- The effect of finished casts on their targets: a target that lost hit points, became
     -- disabled by a disable, or carries an effect of the spell was hit. A defence took when a
     -- friend it was for carries its effects.
+    function w2.noteInterrupt(a)
+        if not a.abortedBySelf and a.castTicks and
+            ((a.walk and not a.cast) or a.ended-(a.cast or a.started)<a.castTicks-M.interruptSlack) then
+            if a.caster~=nil then w2.interruptAt[a.caster]=a.ended end
+            return true
+        end
+        return false
+    end
     local function outcome(a)
         local defending=a.kind=='defence'
         -- Interrupted: its casting ended before its casting time, counted from when it began. One
         -- that had to walk into range and was never seen to begin casting ended on the way.
-        if a.castTicks and ((a.walk and not a.cast) or a.ended-(a.cast or a.started)<a.castTicks-M.interruptSlack) then
+        if w2.noteInterrupt(a) then
             counts.interrupted=counts.interrupted+1;return
         end
         if a.kind=='removal' then
@@ -1531,17 +1550,19 @@ function M.new(g,options)
     -- (whether it is webbed or entangled comes with every frame), and its marks for the SPLPROT
     -- conditions of the zones' spells (as their receiver, with the zone's caster as the other
     -- creature).
-    local function ready(sprite,frame,list)
+    local function ready(sprite,frame,list,projectiles)
         local self=frame.self
         local ok,err=pcall(sense.details,g,sprite,self)
         if not ok then zoneFailed('zone-self',err) end
-        for _,z in ipairs(list) do
-            local wanted={}
-            spells.rows(z.spell,wanted)
-            if next(wanted)~=nil then
-                local source=z.source and get(z.source) or sprite
-                local _,bad,last=sense.mark(g,self,sprite,source or sprite,wanted)
-                if bad>0 then zoneFailed('zone-splprot',last) end
+        for _,src in ipairs({list,projectiles}) do
+            for _,z in ipairs(type(src)=='table' and src or {}) do
+                local wanted={}
+                spells.rows(z.spell,wanted)
+                if next(wanted)~=nil then
+                    local source=z.source and get(z.source) or sprite
+                    local _,bad,last=sense.mark(g,self,sprite,source or sprite,wanted)
+                    if bad>0 then zoneFailed('zone-splprot',last) end
+                end
             end
         end
     end
@@ -1611,6 +1632,10 @@ function M.new(g,options)
                 record({kind='positioned',tick=tick,member=sprite.m_id,to=m.point,at=at,took=tick-m.tick,near=near,
                     cast=m.position~=true and m.position or nil,blocked=why})
             end
+            return
+        end
+        if m.kind=='dodge' then
+            record({kind='dodged',tick=tick,member=sprite.m_id,to=m.point,at=at,took=tick-m.tick})
             return
         end
         local out=true
@@ -1804,7 +1829,7 @@ function M.new(g,options)
             local ours=action and M.CASTS[action.m_actionID] and text(action.m_string1.m_pchData:get())==a.resref
             if not ours then
                 if sprite then M.castBegan(a,g.EEex_Sprite_GetCastTimer(sprite),tick) end
-                a.ended=tick;running[id]=nil;wait(a,tick)
+                a.ended=tick;running[id]=nil;w2.noteInterrupt(a);wait(a,tick)
                 if #judging<M.judgeLimit then judging[#judging+1]=a end
             end
         end
@@ -1986,7 +2011,7 @@ function M.new(g,options)
                 end
             end
         end
-        casts(frame)
+        casts(frame,tick)
         if g.EEex_Sprite_GetStat(sprite,M.alacrityStat)>0 then frame.self.alacrity=true end
         frame.self.thac0=sense.thac0(g,sprite)
         frame.self.charge=chargeIn(sprite,rows)
@@ -2673,6 +2698,357 @@ function M.new(g,options)
             spells=fired,target=enemySprite and enemySprite.m_id or nil,instant=true})
         return true
     end
+    function w2.reset()
+        w2.committed,w2.enemySeen,w2.crisisUsed,w2.interruptAt={},{},{},{}
+        w2.prevWards,w2.wardBrokenAt,w2.reactiveCd,w2.lastCombat={},{},{},{}
+        w2.lastLeader,w2.lastFocus={},{}
+    end
+    function w2.inFlight(sprite,tick)
+        local area=sprite and sprite.m_pArea
+        if not area or not zonesReady() then return {} end
+        local ok,list=pcall(sense.projectiles,g,area,tick,reader,readings)
+        return (ok and type(list)=='table') and list or {}
+    end
+    function w2.wardStats(sprite,frame,tick,guard)
+        local grd=guard
+        if grd==nil then
+            local cs=casterState(sprite,tick)
+            grd=cs and cs.guard or nil
+        end
+        local shield=defence.shield(type(grd)=='table' and grd.roles or nil)
+        local skins=math.max(frame.self.skins or 0,(type(grd)=='table' and grd.stoneskins) or 0)
+        local weaponWard=shield.nonmagical or (shield.magicalUpTo or 0)>0 or
+            ((type(grd)=='table' and grd.kinds and grd.kinds.weapons or 0)>0)
+        return skins,weaponWard
+    end
+    function w2.updateWards(id,skins,weaponWard,enemiesSeen,tick)
+        local hasWard=(tonumber(skins) or 0)>0 or (weaponWard==true)
+        local prev=w2.prevWards[id]
+        if (enemiesSeen or 0)>0 then
+            if prev==true and not hasWard and w2.wardBrokenAt[id]==nil then
+                w2.wardBrokenAt[id]=tick
+            elseif hasWard then
+                w2.wardBrokenAt[id]=nil
+            end
+        elseif hasWard then
+            w2.wardBrokenAt[id]=nil
+        end
+        w2.prevWards[id]=hasWard
+        local wbAt=w2.wardBrokenAt[id]
+        local broken=wbAt~=nil and tick>=wbAt and (tick-wbAt)<=M.roundTicks and not hasWard
+        return broken,prev==true
+    end
+    function w2.populateInput(input,sprite,frame,tick)
+        local id=sprite.m_id
+        local enemies=type(frame.enemies)=='table' and frame.enemies or {}
+        if #enemies>0 then
+            w2.lastCombat[id]=tick
+        elseif w2.lastCombat[id] and (tick<w2.lastCombat[id] or tick-w2.lastCombat[id]>=300) then
+            w2.committed[id],w2.enemySeen[id],w2.crisisUsed[id]=nil,nil,nil
+            w2.interruptAt[id],w2.prevWards[id],w2.wardBrokenAt[id],w2.lastCombat[id]=nil,nil,nil,nil
+        end
+        local seenMap=w2.enemySeen[id] or {}
+        local present,seenSeconds={},{}
+        for _,e in ipairs(enemies) do
+            if type(e)=='table' and e.id~=nil then
+                present[e.id]=true
+                local first=seenMap[e.id]
+                if type(first)~='number' or tick<first then first=tick;seenMap[e.id]=first end
+                seenSeconds[e.id]=math.max(0,(tick-first)/M.ticksPerSecond)
+            end
+        end
+        for eid in pairs(seenMap) do if not present[eid] then seenMap[eid]=nil end end
+        w2.enemySeen[id]=next(seenMap)~=nil and seenMap or nil
+        input.enemySeenSeconds=seenSeconds
+        local com=w2.committed[id]
+        if com and tick<com.untilTick and tick>=com.untilTick-10*M.roundTicks and present[com.target] then
+            for _,e in ipairs(enemies) do
+                if e.id==com.target and targeting.alive(e) then input.committedTarget=com.target;break end
+            end
+        end
+        if input.committedTarget==nil then w2.committed[id]=nil end
+        local skins,weaponWard=w2.wardStats(sprite,frame,tick,frame.self.guard)
+        local broken=w2.updateWards(id,skins,weaponWard,#enemies,tick)
+        input.wardBroken=broken or nil
+        input.crisisUsed=w2.crisisUsed[id]==true or nil
+        local iTick=w2.interruptAt[id]
+        if type(iTick)=='number' and tick>=iTick then
+            local ago=(tick-iTick)/M.ticksPerSecond
+            if ago<=6 then input.interruptedAgo=ago else w2.interruptAt[id]=nil end
+        elseif iTick~=nil then
+            w2.interruptAt[id]=nil
+        end
+        input.reactiveCooldownUntil=w2.reactiveCd[id]
+        input.inFlight=w2.inFlight(sprite,tick)
+    end
+    function w2.noteDecision(id,d,m,tick)
+        if d.crisisPlanB==true then w2.crisisUsed[id]=true end
+        if type(d.reactiveCooldown)=='number' and d.reactiveCooldown>0 then
+            w2.reactiveCd[id]=tick+math.floor(d.reactiveCooldown*M.ticksPerSecond+0.5)
+        end
+        if d.target~=nil and not M.FRIENDLY[d.kind] and not d.self and d.kind~='wait' and
+            type(m)=='table' and type(m.commitRounds)=='number' and m.commitRounds>0 then
+            local cur=w2.committed[id]
+            if not cur or cur.target~=d.target or tick>=cur.untilTick then
+                w2.committed[id]={target=d.target,
+                    untilTick=tick+math.max(1,math.floor(m.commitRounds*M.roundTicks+0.5))}
+            end
+        end
+    end
+    function w2.notifyLeader(frame,plan,m,d,tick)
+        if not director or type(director.leaderCall)~='function' or type(plan)~='table' or
+            type(m)~='table' or m.leaderCalls==false or #frame.enemies==0 then return end
+        local area=frame.area or ''
+        if plan.leaderActive and plan.leaderId~=nil then
+            local kind
+            if w2.lastLeader[area]~=nil and w2.lastLeader[area]~=plan.leaderId then
+                kind='deputy'
+            elseif plan.spacingOrder~=nil and m.leaderSpacing~=false then
+                kind='spacing'
+            else
+                local casting=d and type(d.interrupt)=='number' and d.interrupt>0
+                if not casting then
+                    for _,e in ipairs(frame.enemies) do if type(e.cast)=='table' then casting=true;break end end
+                end
+                if casting then kind='interrupt'
+                elseif plan.focus~=nil and w2.lastFocus[area]~=plan.focus then kind='focus' end
+            end
+            local spoke=true
+            if kind then
+                local ok,res=pcall(director.leaderCall,director,{id=plan.leaderId,area=area},kind,nil,tick,api:rng())
+                if ok and type(res)=='table' and #(res.recipients or {})>0 and #(res.shouts or {})==0 then
+                    spoke=false
+                end
+            end
+            if spoke then
+                w2.lastLeader[area]=plan.leaderId
+                w2.lastFocus[area]=plan.focus
+            end
+        elseif not plan.confusedUntil then
+            w2.lastLeader[area]=nil
+            w2.lastFocus[area]=nil
+        end
+    end
+    function w2.emit(sprite,id,family,tick,d,why,options,rejected,input,seen,rows)
+        local frame,fight=input.frame,input.fight
+        local top={}
+        for i=1,math.min(3,#(options or {})) do
+            local o=options[i]
+            top[i]={spell=o.resref,kind=o.kind,target=o.target,point=o.point,score=o.score,hits=#o.hits,finish=o.finish}
+        end
+        if d.kind=='kite' or d.kind=='flank' or d.kind=='position' or d.kind=='dodge' then
+            local response=M.response(d)
+            if not response then return decline('bad-response') end
+            counts.claims=counts.claims+1
+            w2.noteDecision(id,d,input.mind,tick)
+            w2.notifyLeader(frame,input.plan,input.mind,d,tick)
+            record({kind='choice',tick=tick,member=id,family=family,spell=d.resref,castKind=d.kind,mode=d.mode,point=d.point,
+                score=d.score,worth=d.worth,walk=d.walk,how=why,top=top,wit=input.mind.wit,target=d.target,
+                backstab=d.backstab,slot=d.slot,cast=d.cast,toward=d.toward,breaks=d.breaks,
+                crisisPlanB=d.crisisPlanB,abortCast=d.abortCast,isolate=d.isolate,
+                aura=frame.self.aura~=0 and frame.self.aura or nil})
+            if director then director:release(id,tick) end
+            return {own=true,response=response,spell=d.resref,kind=d.kind,mode=d.mode,point=d.point,exits=d.exits,
+                walk=d.walk,hits={},target=d.target,backstab=d.backstab,slot=d.slot,abilityNum=d.abilityNum,
+                cast=d.cast,toward=d.toward,breaks=d.breaks,reason=d.reason,abortCast=d.abortCast,isolate=d.isolate}
+        end
+        local response=M.response(d)
+        if not response then return decline('bad-response') end
+        counts.claims=counts.claims+1
+        if d.kind=='defence' then counts.defences=counts.defences+1 end
+        if d.ready then counts.readies=counts.readies+1 end
+        if d.kind=='opener' then counts.openers=counts.openers+1 end
+        if d.kind=='touch' then counts.touches=counts.touches+1 end
+        if d.kind=='arm' then counts.arms=counts.arms+1 end
+        if d.kind=='heal' then counts.heals=counts.heals+1 end
+        if d.kind=='cure' then counts.cures=counts.cures+1 end
+        if d.use then counts.potions=counts.potions+1 end
+        if d.kind=='summon' then counts.summons=counts.summons+1 end
+        if d.kind=='removal' then counts.removals=counts.removals+1 end
+        if d.kind=='teleport' then counts.jumps=counts.jumps+1 end
+        if d.kind=='debuff' then counts.debuffs=counts.debuffs+1 end
+        if d.release then counts.releases=counts.releases+1 end
+        w2.noteDecision(id,d,input.mind,tick)
+        w2.notifyLeader(frame,input.plan,input.mind,d,tick)
+        record({kind='choice',tick=tick,member=id,family=family,spell=d.resref,castKind=d.kind,mode=d.mode,
+            target=d.target,point=d.point,score=d.score,worth=d.worth,hits=d.hits,how=why,top=top,
+            focus=input.plan.focus,rule=d.rule,stop=input.timeStop and input.timeStop.left or nil,
+            alacrity=frame.self.alacrity or nil,release=d.release,use=d.use,creatures=d.creatures,count=d.count,
+            rest=d.rest,slots=input.slots,finish=d.finish,aura=frame.self.aura~=0 and frame.self.aura or nil,
+            inZones=zoneView(input,d),lasting=d.lasting,wit=input.mind.wit,walk=d.walk,interrupt=d.interrupt,
+            ordered=d.ordered,slot=d.slot,backstab=d.backstab,opening=d.opening,ready=d.ready,
+            calm=d.ready and d.calm or nil,fight=fight and {#fight.allies+1,#fight.enemies} or nil,
+            insight=d.insight,at=d.at,openerStep=d.openerStep,crisisPlanB=d.crisisPlanB})
+        if director then
+            if d.kind=='disable' or M.CARE[d.kind] then director:reserve(id,d.hits,tick)
+            elseif d.kind=='debuff' then director:curse(id,d.hits,d.resref,tick)
+            else director:release(id,tick) end
+        end
+        local spell
+        for _,row in ipairs(rows or {}) do if row.resref==d.resref then spell=row.spell end end
+        local sources=spell and spell.sources or nil
+        local before
+        if d.kind=='summon' then
+            before={}
+            for _,a in ipairs(frame.allies) do before[a.id]=true end
+        end
+        if d.kind=='removal' then
+            before={}
+            for _,h in ipairs(d.hits or {}) do
+                local object=get(h)
+                if object then before[h]=shown(object,tick) end
+            end
+        end
+        if M.CARE[d.kind] then
+            before={}
+            local friends={[frame.self.id]=frame.self}
+            for _,a in ipairs(frame.allies) do friends[a.id]=a end
+            for _,h in ipairs(d.hits or {}) do
+                local f=friends[h]
+                if f then before[h]=M.careSnapshot(f) end
+            end
+        end
+        local disable
+        if d.kind=='strike' then
+            local strike=frame.self.charge.strike
+            sources=strike.sources
+            disable=type(strike.roles)=='table' and type(strike.roles.disable)=='table' or nil
+        end
+        local cover
+        if d.kind~='strike' and d.kind~='weapon' then
+            cover=(type(d.speed)=='number' and d.speed>0 and d.speed or 0)*M.speedTicks+M.walkTicks(d.walk)+M.coverSlack
+        end
+        return {own=true,response=response,spell=d.resref,kind=d.kind,mode=d.mode,target=d.target,point=d.point,
+            self=d.self,hits=d.hits,castTicks=spell and type(spell.speed)=='number' and spell.speed*M.speedTicks or nil,
+            sources=sources,expected=d.expected,disable=disable,charge=d.kind=='strike' and d.spell or nil,
+            use=d.use,before=before,count=d.count,creatures=d.creatures,monsters=d.monsters,known=seen,cover=cover,
+            walk=d.walk,melee=(d.kind=='teleport' or d.kind=='weapon') and d.melee or nil,
+            swing=d.kind=='weapon' and d.swing or nil,
+            innate=d.kind=='teleport' and d.innate or nil,
+            slot=d.kind=='weapon' and d.slot or nil,abilityNum=d.kind=='weapon' and d.abilityNum or nil,
+            backstab=d.kind=='weapon' and d.backstab or nil,at=d.kind=='removal' and d.at or nil,
+            lands=d.kind=='removal' and d.lands or nil,openerStep=d.openerStep}
+    end
+    function w2.abortCastCheck(sprite,id,family,tick,r)
+        if r.use or frozen(id) then return nil end
+        local m=mindFor(sprite,family)
+        local ord=orderBook[text(sprite.m_resref:get())]
+        if reactive.reflex({mind=m,orders=ord})~='mastermind' or m.reactiveProjectiles==false then return nil end
+        if w2.reactiveCd[id] and tick<w2.reactiveCd[id] then return nil end
+        local rawProj=w2.inFlight(sprite,tick)
+        if #rawProj==0 then return nil end
+        local frame=sense.frame(g,sprite,tick,true,readings)
+        if not frame or sense.side(frame.self.ea)~='evil' then return nil end
+        local castStart=r.cast or r.started or tick
+        local remTicks=math.max(0,(castStart+(r.castTicks or 0))-tick)
+        if remTicks<=0 then return nil end
+        frame.self.castingRemaining=remTicks/M.ticksPerSecond
+        local rawZones=zoneList(sprite,tick)
+        local zList=#rawZones>0 and zonesFor(frame,rawZones) or {}
+        ready(sprite,frame,zList,rawProj)
+        local input={tick=tick,family=family,frame=frame,mind=m,orders=ord,plan={},zones=zList,
+            inFlight=rawProj,reactiveCooldownUntil=w2.reactiveCd[id]}
+        local proj=reactive.evaluateProjectiles(input)
+        if not proj or proj.abortCast~=true then return nil end
+        r.abortedBySelf=true
+        r.ended=tick;running[id]=nil;watch(tick);wait(r,tick)
+        if #judging<M.judgeLimit then judging[#judging+1]=r end
+        if director then director:release(id,tick) end
+        counts.reactiveWakeups=counts.reactiveWakeups+1
+        return w2.emit(sprite,id,family,tick,proj,proj.reason,{proj},nil,input,{},nil)
+    end
+    local function highImpactCast(e)
+        local c=type(e)=='table' and e.cast or nil
+        if type(c)~='table' then return false end
+        if (c.level or 0)>=5 then return true end
+        local sp=classify(c.resref,c.level or 1)
+        if type(sp)~='table' or type(sp.roles)~='table' then return false end
+        if sp.roles.removal or sp.roles.timeStop or sp.roles.raise then return true end
+        if sp.roles.disable and (c.level or 0)>=3 then return true end
+        if sp.roles.heal and sp.area~=nil then return true end
+        return false
+    end
+    function w2.wakeup(sprite,id,family,tick,holdKind,activeTargetId)
+        if frozen(id) then return nil end
+        local m=mindFor(sprite,family)
+        local ord=orderBook[text(sprite.m_resref:get())]
+        local tier=reactive.reflex({mind=m,orders=ord})
+        if tier~='clever' and tier~='mastermind' then return nil end
+        local cdActive=w2.reactiveCd[id] and tick<w2.reactiveCd[id]
+        local rawProj=(m.reactiveProjectiles~=false and not cdActive) and w2.inFlight(sprite,tick) or {}
+        local frame
+        if #rawProj>0 then
+            frame=sense.frame(g,sprite,tick,true,readings)
+            if frame and sense.side(frame.self.ea)=='evil' then
+                local rows,carried=book(sprite)
+                if rows then
+                    local rawZones=zoneList(sprite,tick)
+                    local zList=#rawZones>0 and zonesFor(frame,rawZones) or {}
+                    sense.defend(g,frame,tick,reader,effectsOf,readings)
+                    ready(sprite,frame,zList,rawProj)
+                    frame.self.aura=not frame.self.alacrity and math.max(M.auraLeft(g.EEex_Sprite_GetCastTimer(sprite)),
+                        opener.auraLeft and opener.auraLeft(id,tick) or 0) or 0
+                    local input={tick=tick,family=family,frame=frame,spells=rows,items=carried,mind=m,orders=ord,
+                        plan={},zones=zList,inFlight=rawProj,reactiveCooldownUntil=w2.reactiveCd[id],
+                        tables=(sense.tables(g))}
+                    local proj=reactive.evaluateProjectiles(input)
+                    if proj then
+                        strikes[id]=nil;moves[id]=nil;waits[id]=nil
+                        counts.reactiveWakeups=counts.reactiveWakeups+1
+                        return w2.emit(sprite,id,family,tick,proj,proj.reason,{proj},nil,input,{},rows)
+                    end
+                end
+            end
+        end
+        if holdKind~='dodge' and holdKind~='escape' and m.antiCast~=false then
+            frame=frame or sense.frame(g,sprite,tick,true,readings)
+            if frame and sense.side(frame.self.ea)=='evil' and #frame.enemies>0 then
+                casts(frame,tick)
+                local delay=m.castReactionDelay or 0.4
+                local urgent=false
+                for _,e in ipairs(frame.enemies) do
+                    if type(e.cast)=='table' and (e.cast.elapsedSeconds==nil or e.cast.elapsedSeconds>=delay) and
+                        highImpactCast(e) and (holdKind~='strike' or activeTargetId~=e.id) then
+                        urgent=true;break
+                    end
+                end
+                if urgent then
+                    local rows,carried=book(sprite)
+                    if rows then
+                        local plan=director and director:plan(id,tick) or {}
+                        local fight=situate(sprite,frame,rows,tick,nil,plan)
+                        local mine,missed=recall(id,tick)
+                        local input={tick=tick,family=family,frame=frame,spells=rows,items=carried,
+                            lastDefence=lastDefence[id],plan=plan,memory=mine,missedAt=missed,mind=m,rng=rng,
+                            creatures=summoned(rows),orders=ord,teleports=search.teleports(rows),
+                            jumped=seeker:jumped(id),kited=walker:kited(id),tables=(sense.tables(g)),
+                            fight=fight,blocked=walker:blocked(id,tick)}
+                        lore(input)
+                        w2.populateInput(input,sprite,frame,tick)
+                        local raw=zoneList(sprite,tick)
+                        local seen={}
+                        for _,z in ipairs(raw) do seen[#seen+1]=z.id end
+                        if #raw>0 then input.zones=zonesFor(frame,raw) end
+                        ready(sprite,frame,input.zones or {},input.inFlight)
+                        rage(sprite,frame.self)
+                        input.pained=pain(sprite,frame,input.zones or {},input.mind,tick)
+                        stopView(input,id)
+                        input.slots=choice.slotShare(input)
+                        local d,why,options,rejected=choice.decide(input)
+                        if d and type(d.interrupt)=='number' and d.interrupt>0 and
+                            d.kind~='wait' and d.kind~='position' and d.kind~='kite' and
+                            (d.kind~='weapon' or d.target~=activeTargetId) then
+                            strikes[id]=nil;moves[id]=nil;waits[id]=nil
+                            counts.reactiveWakeups=counts.reactiveWakeups+1
+                            return w2.emit(sprite,id,family,tick,d,why,options,rejected,input,seen,rows)
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
     function opener.checkContingencies(sprite,id,family,tick,threatened)
         if not nativeContingencies() then return false end
         if opener.ctgFired[id] and opener.chainFired[id] then return false end
@@ -2688,11 +3064,8 @@ function M.new(g,options)
             (#frame.enemies==0 and threatened~=true) then
             return false
         end
-        local cs=casterState(sprite,tick)
-        local shield=defence.shield(cs.guard and cs.guard.roles)
-        local skins=math.max(frame.self.skins or 0,(cs.guard and cs.guard.stoneskins) or 0)
-        local weaponWard=shield.nonmagical or (shield.magicalUpTo or 0)>0 or
-            ((cs.guard and cs.guard.kinds and cs.guard.kinds.weapons or 0)>0)
+        local skins,weaponWard=w2.wardStats(sprite,frame,tick)
+        local isBroken,hadWard=w2.updateWards(id,skins,weaponWard,#frame.enemies,tick)
         local maxHp=math.max(1,tonumber(frame.self.maxHp) or 1)
         local hpPct=((tonumber(frame.self.hp) or maxHp)*100)/maxHp
         local nearDist=math.huge
@@ -2701,7 +3074,7 @@ function M.new(g,options)
             if d<nearDist then nearDist=d end
         end
         local state={alive=true,enemiesSeen=#frame.enemies>0 and #frame.enemies or 1,hpPct=hpPct,
-            nearestEnemyDist=nearDist,skins=skins,weaponWard=weaponWard}
+            nearestEnemyDist=nearDist,skins=skins,weaponWard=weaponWard,wardBroken=isBroken,hadWard=hadWard}
         local anyFired=false
         if loadout.chain and not opener.chainFired[id] and g.EEex_Sprite_GetLocalInt(sprite,'chaincontingencyfired')==0 then
             if contingency.shouldTrigger(loadout.chain,state,contingencyConfig) then
@@ -2716,11 +3089,8 @@ function M.new(g,options)
                     if fireContingencyEntry(sprite,id,family,resref,loadout.chain,enemySprite,tick) then
                         anyFired=true
                         -- Re-evaluate state if chain applied a self-ward!
-                        cs=casterState(sprite,tick)
-                        shield=defence.shield(cs.guard and cs.guard.roles)
-                        state.skins=math.max(frame.self.skins or 0,(cs.guard and cs.guard.stoneskins) or 0)
-                        state.weaponWard=shield.nonmagical or (shield.magicalUpTo or 0)>0 or
-                            ((cs.guard and cs.guard.kinds and cs.guard.kinds.weapons or 0)>0)
+                        state.skins,state.weaponWard=w2.wardStats(sprite,frame,tick)
+                        state.wardBroken,state.hadWard=w2.updateWards(id,state.skins,state.weaponWard,#frame.enemies,tick)
                     end
                 end
             end
@@ -2827,7 +3197,11 @@ function M.new(g,options)
             if timer~=-1 then r.waiting=tick end
             M.castBegan(r,timer,tick)
             local from=math.max(r.started or tick,r.waiting or 0,resumed or 0)
-            if frozen(id) or tick-from<=(r.castTicks or 0)+M.walkTicks(r.walk)+M.pendingTicks then return hold() end
+            if frozen(id) or tick-from<=(r.castTicks or 0)+M.walkTicks(r.walk)+M.pendingTicks then
+                local abort=w2.abortCastCheck(sprite,id,family,tick,r)
+                if abort then return abort end
+                return hold()
+            end
         end
         -- A strike runs while its target lives and the creature swings, or for a round from it (two
         -- rounds at most); once its charge is gone it is judged, and a charge still in hand when its
@@ -2847,15 +3221,29 @@ function M.new(g,options)
                 -- well (M.outrun, M.stuck); one it cannot get to it leaves alone for a while.
                 local at={x=sprite.m_pos.x,y=sprite.m_pos.y}
                 local stuck=going and M.stuck(s,at,seen,tick)
-                if going and not stuck and not M.outrun(s,at,seen,tick) then return hold() end
+                if going and not stuck and not M.outrun(s,at,seen,tick) then
+                    local wake=w2.wakeup(sprite,id,family,tick,'strike',s.target)
+                    if wake then return wake end
+                    return hold()
+                end
                 attacked(s,tick,stuck)
             elseif held(sprite)~=s.item then struck(s,tick)
-            elseif going then return hold()
+            elseif going then
+                local wake=w2.wakeup(sprite,id,family,tick,'strike',s.target)
+                if wake then return wake end
+                return hold()
             else strikes[id]=nil end
         end
         -- A way out of a zone, a step away, a walk behind an enemy or a walk into position runs while
         -- the creature walks it (walker:holding); then it is judged.
-        if walker:holding(sprite,id,tick) then return hold() end
+        local activeMove=moves[id]
+        if walker:holding(sprite,id,tick) then
+            if activeMove and activeMove.kind~='escape' and activeMove.kind~='dodge' then
+                local wake=w2.wakeup(sprite,id,family,tick,'move',activeMove.flank)
+                if wake then return wake end
+            end
+            return hold()
+        end
         if opener.holding(sprite,id,tick) then return hold() end
         -- A wait runs while the creature does nothing, until it is over or waitTicks after the
         -- decision that made it; meanwhile the creature may still walk out of a zone that hurts it.
@@ -2865,6 +3253,8 @@ function M.new(g,options)
             if sprite.m_curAction.m_actionID==0 and tick>=w.tick and tick<w.ends and tick-w.tick<M.waitTicks then
                 local d=flee(sprite,id,tick,family)
                 if d then waits[id]=nil;return d end
+                local wake=w2.wakeup(sprite,id,family,tick,'wait',nil)
+                if wake then return wake end
                 return still()
             end
             w.over=true
@@ -2939,13 +3329,14 @@ function M.new(g,options)
             returning=returning,fight=fight,blocked=walker:blocked(id,tick)}
         if not unseen then input.opener=opener.of(id,input.orders,tick) end
         lore(input)
+        w2.populateInput(input,sprite,frame,tick)
         -- The zones in the area, with what they weigh about the caster itself.
         local raw=zoneList(sprite,tick)
         local seen={}
         for _,z in ipairs(raw) do seen[#seen+1]=z.id end
-        if #raw>0 then
-            input.zones=zonesFor(frame,raw)
-            if #input.zones>0 then ready(sprite,frame,input.zones) end
+        if #raw>0 then input.zones=zonesFor(frame,raw) end
+        if #(input.zones or {})>0 or #(input.inFlight or {})>0 then
+            ready(sprite,frame,input.zones or {},input.inFlight)
         end
         rage(sprite,frame.self)
         input.pained=pain(sprite,frame,input.zones or {},input.mind,tick)
@@ -2963,12 +3354,12 @@ function M.new(g,options)
         end
         if unseen and not (d and (M.CARE[d.kind] or d.ready)) then return seek(sprite,frame,id,tick,family,rows,carried,input.mind) end
         lastDetail=rejected
-        local top={}
-        for i=1,math.min(3,#options) do
-            local o=options[i]
-            top[i]={spell=o.resref,kind=o.kind,target=o.target,point=o.point,score=o.score,hits=#o.hits,finish=o.finish}
-        end
         if not d then
+            local top={}
+            for i=1,math.min(3,#options) do
+                local o=options[i]
+                top[i]={spell=o.resref,kind=o.kind,target=o.target,point=o.point,score=o.score,hits=#o.hits,finish=o.finish}
+            end
             record({kind='decline',tick=tick,member=id,family=family,reason=why,top=top,charge=lastCharge,
                 rejected=lastCharge and rejected or nil,slots=input.slots})
             return decline(why)
@@ -2976,6 +3367,11 @@ function M.new(g,options)
         -- A wait is held until it is over (above). A 'wait' row logs a new one: why, its seconds and
         -- the best of what it waits for; one that goes on with the last for the same reason logs none.
         if d.kind=='wait' then
+            local top={}
+            for i=1,math.min(3,#options) do
+                local o=options[i]
+                top[i]={spell=o.resref,kind=o.kind,target=o.target,point=o.point,score=o.score,hits=#o.hits,finish=o.finish}
+            end
             if d.openerStep then opener.took(id,d.openerStep,tick,d.resref) end
             local again=w~=nil and w.why==why
             waits[id]={tick=tick,ends=tick+math.max(1,math.ceil(d.seconds*M.ticksPerSecond)),why=why}
@@ -2992,106 +3388,12 @@ function M.new(g,options)
                     aura=frame.self.aura~=0 and frame.self.aura or nil,slots=input.slots,wit=input.mind.wit,
                     charge=lastCharge,rejected=why=='no-option' and rejected or nil,positioning=positioning})
             end
+            w2.notifyLeader(frame,input.plan,input.mind,d,tick)
             if director then director:release(id,tick) end
             return still()
         end
         if d.kind=='escape' then return escaping(d,frame,id,tick,family,why,input.mind) end
-        -- A step away from melee enemies, a walk behind an enemy or a walk into position for the next
-        -- cast: walked and held like a way out (prepare).
-        if d.kind=='kite' or d.kind=='flank' or d.kind=='position' then
-            local response=M.response(d)
-            if not response then return decline('bad-response') end
-            counts.claims=counts.claims+1
-            record({kind='choice',tick=tick,member=id,family=family,spell=d.resref,castKind=d.kind,mode=d.mode,point=d.point,
-                score=d.score,worth=d.worth,walk=d.walk,how=why,top=top,wit=input.mind.wit,target=d.target,
-                backstab=d.backstab,slot=d.slot,cast=d.cast,toward=d.toward,breaks=d.breaks,
-                aura=frame.self.aura~=0 and frame.self.aura or nil})
-            if director then director:release(id,tick) end
-            return {own=true,response=response,spell=d.resref,kind=d.kind,mode=d.mode,point=d.point,exits=d.exits,
-                walk=d.walk,hits={},target=d.target,backstab=d.backstab,slot=d.slot,abilityNum=d.abilityNum,
-                cast=d.cast,toward=d.toward,breaks=d.breaks}
-        end
-        local response=M.response(d)
-        if not response then return decline('bad-response') end
-        counts.claims=counts.claims+1
-        if d.kind=='defence' then counts.defences=counts.defences+1 end
-        if d.ready then counts.readies=counts.readies+1 end
-        if d.kind=='opener' then counts.openers=counts.openers+1 end
-        if d.kind=='touch' then counts.touches=counts.touches+1 end
-        if d.kind=='arm' then counts.arms=counts.arms+1 end
-        if d.kind=='heal' then counts.heals=counts.heals+1 end
-        if d.kind=='cure' then counts.cures=counts.cures+1 end
-        if d.use then counts.potions=counts.potions+1 end
-        if d.kind=='summon' then counts.summons=counts.summons+1 end
-        if d.kind=='removal' then counts.removals=counts.removals+1 end
-        if d.kind=='teleport' then counts.jumps=counts.jumps+1 end
-        if d.kind=='debuff' then counts.debuffs=counts.debuffs+1 end
-        if d.release then counts.releases=counts.releases+1 end
-        record({kind='choice',tick=tick,member=id,family=family,spell=d.resref,castKind=d.kind,mode=d.mode,
-            target=d.target,point=d.point,score=d.score,worth=d.worth,hits=d.hits,how=why,top=top,
-            focus=input.plan.focus,rule=d.rule,stop=input.timeStop and input.timeStop.left or nil,
-            alacrity=frame.self.alacrity or nil,release=d.release,use=d.use,creatures=d.creatures,count=d.count,
-            rest=d.rest,slots=input.slots,finish=d.finish,aura=frame.self.aura~=0 and frame.self.aura or nil,
-            inZones=zoneView(input,d),lasting=d.lasting,wit=input.mind.wit,walk=d.walk,interrupt=d.interrupt,
-            ordered=d.ordered,slot=d.slot,backstab=d.backstab,opening=d.opening,ready=d.ready,
-            calm=d.ready and d.calm or nil,fight=fight and {#fight.allies+1,#fight.enemies} or nil,
-            insight=d.insight,at=d.at,openerStep=d.openerStep})
-        -- A disable claims its targets in the group at once, so that another member deciding
-        -- before this cast starts leaves them alone, and a debuff the enemies it weakens for its
-        -- spell; any other decision gives earlier claims back.
-        if director then
-            if d.kind=='disable' or M.CARE[d.kind] then director:reserve(id,d.hits,tick)
-            elseif d.kind=='debuff' then director:curse(id,d.hits,d.resref,tick)
-            else director:release(id,tick) end
-        end
-        local spell
-        for _,row in ipairs(rows) do if row.resref==d.resref then spell=row.spell end end
-        local sources=spell and spell.sources or nil
-        local before
-        -- A summons is judged by the allies the caster sees after it and not before.
-        if d.kind=='summon' then
-            before={}
-            for _,a in ipairs(frame.allies) do before[a.id]=true end
-        end
-        -- A removal is judged by what shows of its enemies' protections after it and before.
-        if d.kind=='removal' then
-            before={}
-            for _,h in ipairs(d.hits or {}) do
-                local object=get(h)
-                if object then before[h]=shown(object,tick) end
-            end
-        end
-        if M.CARE[d.kind] then
-            before={}
-            local friends={[frame.self.id]=frame.self}
-            for _,a in ipairs(frame.allies) do friends[a.id]=a end
-            for _,h in ipairs(d.hits or {}) do
-                local f=friends[h]
-                if f then before[h]=M.careSnapshot(f) end
-            end
-        end
-        local disable
-        if d.kind=='strike' then
-            local strike=frame.self.charge.strike
-            sources=strike.sources
-            disable=type(strike.roles)=='table' and type(strike.roles.disable)=='table' or nil
-        end
-        -- A cast or drink is covered by the round's marker for its casting time (speedTicks a speed
-        -- point), a walk into range first (R3) and coverSlack.
-        local cover
-        if d.kind~='strike' and d.kind~='weapon' then
-            cover=(type(d.speed)=='number' and d.speed>0 and d.speed or 0)*M.speedTicks+M.walkTicks(d.walk)+M.coverSlack
-        end
-        return {own=true,response=response,spell=d.resref,kind=d.kind,mode=d.mode,target=d.target,point=d.point,
-            self=d.self,hits=d.hits,castTicks=spell and type(spell.speed)=='number' and spell.speed*M.speedTicks or nil,
-            sources=sources,expected=d.expected,disable=disable,charge=d.kind=='strike' and d.spell or nil,
-            use=d.use,before=before,count=d.count,creatures=d.creatures,monsters=d.monsters,known=seen,cover=cover,
-            walk=d.walk,melee=(d.kind=='teleport' or d.kind=='weapon') and d.melee or nil,
-            swing=d.kind=='weapon' and d.swing or nil,
-            innate=d.kind=='teleport' and d.innate or nil,
-            slot=d.kind=='weapon' and d.slot or nil,abilityNum=d.kind=='weapon' and d.abilityNum or nil,
-            backstab=d.kind=='weapon' and d.backstab or nil,at=d.kind=='removal' and d.at or nil,
-            lands=d.kind=='removal' and d.lands or nil,openerStep=d.openerStep}
+        return w2.emit(sprite,id,family,tick,d,why,options,rejected,input,seen,rows)
     end
     -- From the gate, each time a hooked script asks: nil (the creature's script has the round),
     -- {hold=true,own=true} while the engine's queued cast has not started or its own action runs,
@@ -3169,7 +3471,7 @@ function M.new(g,options)
             -- first. A walk into position: to the open spot nearest its point (walkable).
             local point=walkable(object,decision)
             if not point then return 'skipped' end
-            local kite,flank,position=decision.kind=='kite',decision.kind=='flank',decision.kind=='position'
+            local kite,flank,position,dodge=decision.kind=='kite',decision.kind=='flank',decision.kind=='position',decision.kind=='dodge'
             local first=''
             if flank then first=takeUp(decision,false) end
             if not first then return 'skipped' end
@@ -3196,11 +3498,14 @@ function M.new(g,options)
                 if decision.slot then counts.switches=counts.switches+1 end
             end
             if position then counts.positions=counts.positions+1 end
-            record({kind=kite and 'kite' or flank and 'flank' or position and 'position' or 'move',tick=tick,
+            if dodge then counts.dodges=counts.dodges+1 end
+            record({kind=kite and 'kite' or flank and 'flank' or position and 'position' or dodge and 'dodge' or 'move',tick=tick,
                 member=object.m_id,from={x=object.m_pos.x,y=object.m_pos.y},to=point,
                 target=flank and decision.target or nil,backstab=flank and decision.backstab or nil,
                 slot=flank and decision.slot or nil,cast=(position or kite) and decision.cast or nil,
-                toward=position and decision.toward or nil,breaks=kite and decision.breaks or nil})
+                toward=position and decision.toward or nil,breaks=kite and decision.breaks or nil,
+                reason=dodge and decision.reason or nil,abortCast=dodge and decision.abortCast or nil,
+                isolate=dodge and decision.isolate or nil})
         elseif decision.kind=='search' or decision.kind=='return' or decision.kind=='guard' then
             -- A search walk, a guard's walk to its place by a foe out of play or the way back: to the
             -- nearest open spot (no zones to keep out of).
@@ -3293,6 +3598,7 @@ function M.new(g,options)
     local function over(r,sprite,tick)
         M.castBegan(r,g.EEex_Sprite_GetCastTimer(sprite),tick)
         r.ended=tick;running[sprite.m_id]=nil
+        w2.noteInterrupt(r)
         watch(tick);wait(r,tick)
         if #judging<M.judgeLimit then judging[#judging+1]=r end
     end
@@ -3782,6 +4088,35 @@ function M.new(g,options)
     function api:orderFor(resref)
         return type(resref)=='string' and orderBook[resref:upper()] or nil
     end
+    function api:witFor(sprite,family)
+        local m=mindFor(sprite,family)
+        return {step=m and m.wit or defaultMind.wit,score=m and m.witScore or defaultMind.witScore}
+    end
+    function api:setTactics(patch)
+        if type(patch)~='table' then return false,'tactics' end
+        local merged={}
+        for k,v in pairs(defaultMind) do merged[k]=v end
+        for k,v in pairs(patch) do merged[k]=v end
+        local m,bad=mind.new(merged)
+        if not m then return false,bad end
+        defaultMind=m;mindVersion=mindVersion+1;minds,mindCount={},0
+        return true
+    end
+    function api:tactics()
+        return {
+            decoySense=defaultMind.decoySense,
+            allyPeel=defaultMind.allyPeel,
+            woundedRally=defaultMind.woundedRally,
+            antiCast=defaultMind.antiCast,
+            chokepoint=defaultMind.chokepoint,
+            tacticalPacing=defaultMind.tacticalPacing,
+            crisisPlanB=defaultMind.crisisPlanB,
+            leaderCalls=defaultMind.leaderCalls,
+            reactiveProjectiles=defaultMind.reactiveProjectiles,
+            reactiveBurstCounters=defaultMind.reactiveBurstCounters,
+            leaderSpacing=defaultMind.leaderSpacing,
+        }
+    end
     function api:rng()
         return function() return rng:nextInt(0,999999)/1000000 end
     end
@@ -3807,6 +4142,7 @@ function M.new(g,options)
         justPrebuffed={}
         companions,companionCount={},0
         outside,outsideCount={},0
+        w2.reset()
         readings=sense.memory(g)
         seeker:invalidate()
         hider:invalidate()
@@ -3827,7 +4163,7 @@ function M.new(g,options)
             pending=open,running=busy,judging=#judging,remembered=remembered,log=rows,lastError=lastError or false,
             markError=markError or false,guardError=guardError or false,weaponError=weaponError or false,
             wardError=wardError or false,zoneError=zoneError or false,witError=witError or false,
-            orderError=orderError or false,tableError=tableError or false,wit=witOn,search=seeker:inspect(),
+            orderError=orderError or false,tableError=tableError or false,wit=witOn,tactics=api:tactics(),search=seeker:inspect(),
             readings={hits=readings.hits,reads=readings.reads,unsigned=readings.unsigned,kept=readings.count,
                 areaHits=readings.areaHits,areaReads=readings.areaReads,areaUnsigned=readings.areaUnsigned,
                 actorHits=readings.actorHits},

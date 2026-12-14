@@ -12,9 +12,54 @@ local arena=require('adapters.eeex.arena')
 local respawn=require('adapters.eeex.respawn')
 local firstcontact=require('adapters.eeex.firstcontact')
 local encounters=require('combat-intent.encounters')
+local mind=require('combat-intent.mind')
 local M={}
+local TACTIC_INI={
+    decoySense='DecoySense',
+    allyPeel='AllyPeel',
+    woundedRally='WoundedRally',
+    antiCast='AntiCast',
+    chokepoint='Chokepoint',
+    tacticalPacing='TacticalPacing',
+    crisisPlanB='CrisisPlanB',
+    leaderCalls='LeaderCalls',
+    reactiveProjectiles='ReactiveProjectiles',
+    reactiveBurstCounters='ReactiveBurstCounters',
+    leaderSpacing='LeaderSpacing',
+}
+local function allyPeelStrength()
+    local c=type(mind)=='table' and type(mind.CREATIVE)=='table' and mind.CREATIVE.allyPeel
+    return (type(c)=='number' and c>0) and c or 0.45
+end
+local function copyTable(t)
+    local out={}
+    for k,v in pairs(t) do out[k]=v end
+    return out
+end
+local function tacticDefaults(g)
+    local creativeMaster=hook.ini(g,'CreativeTactics',1)~=0
+    local creativeFallback=creativeMaster and 1 or 0
+    local reactiveMaster=hook.ini(g,'ReactiveAI',1)~=0
+    local reactiveFallback=reactiveMaster and 1 or 0
+    -- Per AI-01: AllyPeel and WoundedRally stay OFF (0) by default in general AI.
+    local allyOn=hook.ini(g,'AllyPeel',0)~=0
+    return {
+        decoySense=hook.ini(g,'DecoySense',creativeFallback)~=0,
+        allyPeel=allyOn and allyPeelStrength() or 0,
+        woundedRally=hook.ini(g,'WoundedRally',0)~=0,
+        antiCast=hook.ini(g,'AntiCast',creativeFallback)~=0,
+        chokepoint=hook.ini(g,'Chokepoint',creativeFallback)~=0,
+        tacticalPacing=hook.ini(g,'TacticalPacing',creativeFallback)~=0,
+        crisisPlanB=hook.ini(g,'CrisisPlanB',creativeFallback)~=0,
+        leaderCalls=hook.ini(g,'LeaderCalls',reactiveFallback)~=0,
+        reactiveProjectiles=hook.ini(g,'ReactiveProjectiles',reactiveFallback)~=0,
+        reactiveBurstCounters=hook.ini(g,'ReactiveBurstCounters',reactiveFallback)~=0,
+        leaderSpacing=hook.ini(g,'LeaderSpacing',reactiveFallback)~=0,
+    }
+end
 function M.install(g,options)
     options=options or {}
+    local tacticsState=tacticDefaults(g)
     local startupErrors={}
     local function start(name,make,...)
         local ok,value=pcall(make,...)
@@ -25,7 +70,8 @@ function M.install(g,options)
         return nil
     end
     if options.director==nil then
-        options.director=start('director',director.new,g,{shouts=hook.ini(g,'Shouts')~=0})
+        options.director=start('director',director.new,g,{shouts=hook.ini(g,'Shouts')~=0,
+            decoySense=tacticsState.decoySense,leaderCalls=tacticsState.leaderCalls})
     end
     local ambushesOn=hook.ini(g,'Ambushes')~=0
     local respawnsOn=hook.ini(g,'Respawns')~=0
@@ -36,7 +82,8 @@ function M.install(g,options)
             return choice.new(g,{director=options.director,enabled=hook.ini(g,'Choice')~=0,
                 prebuffs=hook.ini(g,'Prebuffs')~=0,contingencies=hook.ini(g,'Contingencies')~=0,
                 defensiveContingencies=hook.ini(g,'DefensiveContingencies',0)==1,
-                shouts=hook.ini(g,'Shouts')~=0,ambushes=ambushesOn,orders=encounters.orders()})
+                shouts=hook.ini(g,'Shouts')~=0,ambushes=ambushesOn,orders=encounters.orders(),
+                tactics=copyTable(tacticsState)})
         end)
     end
     local own=options.choice
@@ -130,6 +177,54 @@ function M.install(g,options)
         if arenaInstance then arenaInstance:setEnabled(challengeOn) end
         if persist then hook.store(g,'ChallengeMode',challengeOn) end
     end
+    local function applyTactics(patch)
+        if own and type(own.setTactics)=='function' then
+            local ok,err=own:setTactics(patch)
+            if not ok then return false,err end
+        end
+        for k,v in pairs(patch) do tacticsState[k]=v end
+        if patch.decoySense~=nil and options.director and type(options.director.setDecoySense)=='function' then
+            options.director:setDecoySense(patch.decoySense==true)
+        end
+        if patch.leaderCalls~=nil and options.director and type(options.director.setLeaderCalls)=='function' then
+            options.director:setLeaderCalls(patch.leaderCalls==true)
+        end
+        return true
+    end
+    function root.setCreativeTactics(value,persist)
+        local on=(value==true)
+        local patch={decoySense=on,allyPeel=0,woundedRally=false,antiCast=on,chokepoint=on,
+            tacticalPacing=on,crisisPlanB=on}
+        local ok,err=applyTactics(patch)
+        if not ok then return false,err end
+        if persist then hook.store(g,'CreativeTactics',on) end
+        return true
+    end
+    function root.setReactiveAI(value,persist)
+        local on=(value==true)
+        local patch={leaderCalls=on,reactiveProjectiles=on,reactiveBurstCounters=on,leaderSpacing=on}
+        local ok,err=applyTactics(patch)
+        if not ok then return false,err end
+        if persist then hook.store(g,'ReactiveAI',on) end
+        return true
+    end
+    function root.setTactic(name,value,persist)
+        local iniKey=TACTIC_INI[name]
+        if not iniKey then return false,tostring(name) end
+        local normalized=value
+        if name=='allyPeel' then
+            if type(value)=='boolean' then normalized=value and allyPeelStrength() or 0
+            elseif type(value)~='number' or value~=value or value<0 or value>1000 then
+                return false,tostring(name)
+            end
+        elseif type(value)~='boolean' then
+            return false,tostring(name)
+        end
+        local ok,err=applyTactics({[name]=normalized})
+        if not ok then return false,err end
+        if persist then hook.store(g,iniKey,normalized~=false and normalized~=0) end
+        return true
+    end
     local baseInspect=root.inspect
     function root.inspect()
         local state=baseInspect()
@@ -141,6 +236,14 @@ function M.install(g,options)
         if arenaInstance then state.arena=arenaInstance:inspect() end
         if respawnInstance then state.respawn=respawnInstance:inspect() end
         if firstContactInstance then state.firstContact=firstContactInstance:inspect() end
+        local tactics=copyTable(tacticsState)
+        if own and type(own.tactics)=='function' then
+            local ok,fromChoice=pcall(own.tactics,own)
+            if ok and type(fromChoice)=='table' then
+                for k,v in pairs(fromChoice) do tactics[k]=v end
+            end
+        end
+        state.tactics=tactics
         return state
     end
     return root

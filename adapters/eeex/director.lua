@@ -19,10 +19,13 @@ local resources=require('adapters.eeex.resources')
 local spells=require('combat-intent.spells')
 local targeting=require('combat-intent.targeting')
 local calls=require('combat-intent.calls')
+local mind=require('combat-intent.mind')
 local core=require('combat-intent.director')
 local M={}
 M.checkTicks=15
 M.cacheLimit=512
+M.silenced=0x1000
+M.wisStat=39
 -- The spell an action casts (sense.spellOf).
 M.resref=sense.spellOf
 
@@ -31,10 +34,12 @@ function M.new(g,options)
     local reader=options.reader or resources.new(g)
     local directors,areaCalls,memberArea,memberFamily,memberInfo,lastCheck={},{},{},{},{},{}
     local shoutsOn=options.shouts~=false
+    local decoySenseOn=options.decoySense~=false
+    local leaderCallsOn=options.leaderCalls~=false
     local cache,cached={},0
     local root,sink,choice
     local counts={checkIns=0,starts=0,advised=0,redirected=0,own=0,errors=0,marks=0,markFailures=0,
-        removalChecks=0,calls=0,shouts=0}
+        removalChecks=0,calls=0,shouts=0,leaderCalls=0}
     local adapter={}
     local function now() return root and root.now and root.now() end
     local function difficulty()
@@ -52,7 +57,8 @@ function M.new(g,options)
         local d=directors[area]
         if not d then
             d=core.new({area=area,families=options.families,groupRadius=options.groupRadius,
-                alertTicks=options.alertTicks,sink=function(row) if sink then sink(row) end end})
+                alertTicks=options.alertTicks,decoySense=decoySenseOn,
+                sink=function(row) if sink then sink(row) end end})
             directors[area]=d
         end
         return d
@@ -65,49 +71,101 @@ function M.new(g,options)
         end
         return cm
     end
-    local function recordInfo(id,sprite,frame)
-        local raw=sprite.m_resref and sprite.m_resref.get and sprite.m_resref:get() or nil
-        local resref=type(raw)=='string' and #raw>0 and raw:upper() or nil
+    local function spriteStat(sprite,n)
+        local fn=type(g)=='table' and rawget(g,'EEex_Sprite_GetStat')
+        if type(fn)~='function' then return 0 end
+        local ok,v=pcall(fn,sprite,n)
+        return ok and type(v)=='number' and v or 0
+    end
+    local function maxLevel(sprite)
+        local lv=0
+        for _,n in ipairs(sense.levels) do lv=math.max(lv,spriteStat(sprite,n)) end
+        return lv
+    end
+    local function resolveWit(sprite,family,race,general,class,resref,ord)
+        if choice and type(choice.witFor)=='function' then
+            local ok,w=pcall(choice.witFor,choice,sprite,family)
+            if ok and type(w)=='table' and w.step then return w.step,w.score end
+        end
+        local okW,w=pcall(mind.wit,{
+            int=spriteStat(sprite,sense.scores.int),
+            wis=spriteStat(sprite,M.wisStat),
+            level=maxLevel(sprite),
+            general=general,
+            race=race,
+            class=class,
+            family=family,
+            difficulty=difficulty(),
+            resref=resref,
+            witOverride=type(ord)=='table' and ord.wit or nil,
+            witBonus=type(ord)=='table' and ord.witBonus or nil,
+            witFrom=type(ord)=='table' and ord.witFrom or nil,
+        })
+        if okW and type(w)=='table' then return w.step,w.score end
+        return nil,nil
+    end
+    local function recordInfo(id,sprite,frame,family)
+        local okRes,raw=pcall(function() return sprite.m_resref and sprite.m_resref.get and sprite.m_resref:get() or nil end)
+        local resref=okRes and type(raw)=='string' and #raw>0 and raw:upper() or nil
         local ai=sprite.m_typeAI
         local idsName=type(reader.idsName)=='function' and reader.idsName or nil
         local race=ai and idsName and idsName('RACE',ai.m_Race) or nil
         local general=ai and idsName and idsName('GENERAL',ai.m_General) or nil
+        local class=ai and idsName and idsName('CLASS',ai.m_Class) or nil
         local ord=resref and choice and type(choice.orderFor)=='function' and choice:orderFor(resref) or nil
-        local info={id=id,x=frame.self.x,y=frame.self.y,race=race,general=general,resref=resref,orders=ord}
+        local wit,witScore=resolveWit(sprite,family,race,general,class,resref,ord)
+        local silenced=targeting.has(frame.self.state,M.silenced)
+        local disabled=targeting.disabled(frame.self) or targeting.charmed(frame.self)
+        local target=type(frame.self.actee)=='number' and frame.self.actee>=0 and frame.self.actee or nil
+        local info={id=id,family=family,x=frame.self.x,y=frame.self.y,race=race,general=general,
+            class=class,resref=resref,orders=ord,wit=wit,witScore=witScore,
+            silenced=silenced,disabled=disabled,target=target}
         memberInfo[id]=info
         return info
     end
-    local function callHelp(area,d,callerInfo,tick)
-        local cm=callManager(area)
-        local active=d:members(tick)
+    local function memberList(d,tick)
         local list={}
-        for _,m in ipairs(active) do
+        for _,m in ipairs(d:members(tick)) do
             local info=memberInfo[m.id]
             list[#list+1]={
-                id=m.id,x=m.x,y=m.y,
+                id=m.id,x=m.x,y=m.y,family=m.family or (info and info.family),
                 race=info and info.race or nil,
                 general=info and info.general or nil,
                 resref=info and info.resref or nil,
                 orders=info and info.orders or nil,
+                wit=info and info.wit or nil,
+                witScore=info and info.witScore or nil,
+                silenced=info and info.silenced or nil,
+                disabled=info and info.disabled or nil,
+                target=info and info.target or nil,
             }
         end
+        return list
+    end
+    local function displayShouts(shouts)
+        local shoutKeys={}
+        for _,s in ipairs(type(shouts)=='table' and shouts or {}) do
+            shoutKeys[#shoutKeys+1]=s.key
+            if shoutsOn and type(g.EEex_Sprite_DisplayTextRef)=='function' then
+                local strref=type(g.BGSE_CALL_STRREFS)=='table' and g.BGSE_CALL_STRREFS[s.key] or nil
+                local sp=type(strref)=='number' and g.EEex_GameObject_Get(s.id) or nil
+                if sp and g.EEex_GameObject_IsSprite(sp,false) then
+                    local ok=pcall(g.EEex_Sprite_DisplayTextRef,sp,strref,{overHead=true})
+                    if ok then counts.shouts=counts.shouts+1 end
+                end
+            end
+        end
+        return shoutKeys
+    end
+    local function callHelp(area,d,callerInfo,tick)
+        local cm=callManager(area)
+        local list=memberList(d,tick)
         local rng=choice and type(choice.rng)=='function' and choice:rng() or nil
         local res=cm:call(callerInfo,list,difficulty(),tick,rng)
         if #res.alerted>0 then
             d:alert(callerInfo.id,res.alerted,tick)
             counts.calls=counts.calls+1
-            local shoutKeys={}
-            for _,s in ipairs(res.shouts) do
-                shoutKeys[#shoutKeys+1]=s.key
-                if shoutsOn and type(g.EEex_Sprite_DisplayTextRef)=='function' then
-                    local strref=type(g.BGSE_CALL_STRREFS)=='table' and g.BGSE_CALL_STRREFS[s.key] or nil
-                    local sp=type(strref)=='number' and g.EEex_GameObject_Get(s.id) or nil
-                    if sp and g.EEex_GameObject_IsSprite(sp,false) then
-                        local ok=pcall(g.EEex_Sprite_DisplayTextRef,sp,strref,{overHead=true})
-                        if ok then counts.shouts=counts.shouts+1 end
-                    end
-                end
-            end
+            local shoutKeys=displayShouts(res.shouts)
             if sink then
                 pcall(sink,{kind='call',area=area,tick=tick,member=callerInfo.id,profile=res.profile,
                     alerted=res.alerted,shouts=#shoutKeys>0 and shoutKeys or nil})
@@ -162,9 +220,9 @@ function M.new(g,options)
         local frame=sense.frame(g,sprite,tick,false,choice and type(choice.readings)=='function' and choice:readings() or nil)
         if not frame or sense.side(frame.self.ea)~='evil' then memberArea[id]=nil;return end
         local d=director(frame.area)
-        if d:checkIn({id=id,family=family},frame) then
+        local info=recordInfo(id,sprite,frame,family)
+        if d:checkIn(info,frame) then
             memberArea[id],memberFamily[id]=frame.area,family;counts.checkIns=counts.checkIns+1
-            local info=recordInfo(id,sprite,frame)
             if #frame.enemies>0 then
                 local okCall,errCall=pcall(callHelp,frame.area,d,info,tick)
                 if not okCall then failed('call',errCall) end
@@ -229,7 +287,8 @@ function M.new(g,options)
                         if sink then pcall(sink,{kind='error',where='splprot',error=markError}) end
                     end
                 end
-                d:checkIn(member,frame)
+                local info=recordInfo(id,sprite,frame,member.family)
+                d:checkIn(info,frame)
                 counts.advised=counts.advised+1
                 local advice=d:advise(member,frame,spell,original,tick,typed)
                 if advice.action=='redirect' then
@@ -362,7 +421,50 @@ function M.new(g,options)
         for _,m in ipairs(list) do if m.id~=id then out[#out+1]=m end end
         return out
     end
+    -- Rate-limited tactical leader callout (focus, deputy, spacing, interrupt) through the
+    -- area's shared calls.lua instance and EEex_Sprite_DisplayTextRef + BGSE_CALL_STRREFS.
+    function adapter:leaderCall(leaderInfo,kind,members,tick,rng)
+        if not leaderCallsOn then return nil end
+        local leaderId=type(leaderInfo)=='table' and leaderInfo.id or (type(leaderInfo)=='number' and leaderInfo or nil)
+        if not leaderId then return nil end
+        local known=memberInfo[leaderId]
+        local leader={}
+        if type(known)=='table' then for k,v in pairs(known) do leader[k]=v end end
+        if type(leaderInfo)=='table' then for k,v in pairs(leaderInfo) do leader[k]=v end end
+        leader.id=leaderId
+        local area=leader.area or memberArea[leaderId]
+        if not area then return nil end
+        local cm=callManager(area)
+        if type(cm.leaderCall)~='function' then return nil end
+        local atTick=type(tick)=='number' and tick or now()
+        if type(atTick)~='number' then return nil end
+        local d=directors[area]
+        local list=type(members)=='table' and members or (d and memberList(d,atTick) or {})
+        local callKind=(kind=='spacing') and 'spread' or kind
+        local callRng=rng or (choice and type(choice.rng)=='function' and choice:rng() or nil)
+        local ok,res=pcall(cm.leaderCall,cm,leader,callKind,list,difficulty(),atTick,callRng)
+        if not ok then failed('leaderCall',res);return nil end
+        if type(res)~='table' then return nil end
+        local shouts=type(res.shouts)=='table' and res.shouts or
+            (type(res.key)=='string' and {{id=res.id or leaderId,key=res.key,text=res.text}} or {})
+        if #shouts>0 then
+            counts.leaderCalls=counts.leaderCalls+1
+            local shoutKeys=displayShouts(shouts)
+            if sink then
+                pcall(sink,{kind='leader-call',area=area,tick=atTick,member=leaderId,callKind=kind,
+                    shouts=#shoutKeys>0 and shoutKeys or nil})
+            end
+        end
+        return res
+    end
     function adapter:setShouts(v) shoutsOn=v==true end
+    function adapter:setDecoySense(v)
+        decoySenseOn=(v==true)
+        for _,d in pairs(directors) do
+            if type(d.setDecoySense)=='function' then d:setDecoySense(decoySenseOn) end
+        end
+    end
+    function adapter:setLeaderCalls(v) leaderCallsOn=(v==true) end
     function adapter:setChoice(c) choice=c end
     function adapter:attach(r) root=r end
     function adapter:setSink(fn) assert(fn==nil or type(fn)=='function');sink=fn end
@@ -375,8 +477,8 @@ function M.new(g,options)
         local areas={}
         for area,d in pairs(directors) do areas[area]=d:inspect() end
         local copy={};for k,v in pairs(counts) do copy[k]=v end
-        return {counts=copy,areas=areas,shouts=shoutsOn,problems=reader.problems,lastError=lastError or false,
-            markError=markError or false}
+        return {counts=copy,areas=areas,shouts=shoutsOn,decoySense=decoySenseOn,leaderCalls=leaderCallsOn,
+            problems=reader.problems,lastError=lastError or false,markError=markError or false}
     end
     return adapter
 end

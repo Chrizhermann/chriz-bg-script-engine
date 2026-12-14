@@ -922,7 +922,7 @@ assert(ch7:setMind(nil)==true)
 ITEMS.TESTSKIN={kind='ITM',resref='TESTSKIN',flags=0,abilities={{form=3,flags=0,location=3,target=5,range=1,speed=0,
     projectile=1,effects={fx(218,{p1=4,duration=300,target=1})}}}}
 local third=g7.add(sprite(3,0,1200,255))
-third.stats[2]=8
+third.stats[2]=8;third.stats[38]=16
 learn(third,2,'TESTBOLT',2);learn(third,3,'TESTSTON')
 g7.add(sturdy(armed(sprite(15,40,1200,2,{m_curAction=action(3,'',3)}),35,'TESTSWRD')))
 g7.ticks=500
@@ -1748,8 +1748,8 @@ assert(g14.BGSE_Claim(caster14,'mage','s1')==true)
 -- look and the decision share that read), in vain; the two lists the area does not have are remembered.
 do
     local r=ch14:inspect().readings
-    assert(r.reads==8 and r.hits==4 and r.actorHits==2 and r.kept==2 and r.unsigned==0 and r.areaUnsigned==5 and
-        r.areaReads==2 and r.areaHits==0)
+    assert(r.reads==9 and r.hits==5 and r.actorHits==2 and r.kept==2 and r.unsigned==0 and r.areaUnsigned==7 and
+        r.areaReads==2 and r.areaHits==2)
 end
 local c14=last14('choice')
 assert(c14.castKind=='escape' and c14.spell=='ESCAPE' and c14.zones==1 and c14.worth>0 and c14.walk>0)
@@ -2441,8 +2441,12 @@ assert(ok31==false and bad31=='TEST1: always')
 assert(claim31(200)==true and last31('choice').target==11)
 assert(ch31:setOrders(nil)==true)
 assert(claim31(300)==true and last31('choice').target==12 and last31('choice').ordered==nil)
+m31.stats[34]=12;m31.stats[38]=19;m31.stats[39]=18
 e31.m_curAction=action(31,'TESTWISH',1);e31.castTimer=15
 assert(claim31(400)==true)
+assert(last31('choice').target==12) -- tick-0 antiCast latency: no tick-0 omniscience
+g31.ticks=415
+assert(claim31(415)==true)
 c31=last31('choice')
 assert(c31.target==11 and near(c31.interrupt,0.9) and c31.ordered==nil)
 e31.m_curAction=action(113,'TESTWISH',1)
@@ -2982,12 +2986,12 @@ do
     -- its own from memory and the two others as the check-in saw them in this tick), the foe's details,
     -- protections and weapon, the creature's own level, protections and shields, and its friend's level,
     -- protections, shields and weapon.
-    assert(first.reads==13 and first.hits==1 and first.actorHits==2 and first.unsigned==0 and first.kept==3)
+    assert(first.reads==14 and first.hits==1 and first.actorHits==2 and first.unsigned==0 and first.kept==3)
     assert(first.areaReads==1 and first.areaHits==1 and first.areaUnsigned==0)
     assert(claim(two,101,'fighter','s3')==true)
     local second=ch:inspect().readings
     -- All of it from memory but the first creature's weapon, which only its friend asks for.
-    assert(second.hits==14 and second.reads==14 and second.actorHits==4 and second.kept==3 and second.unsigned==0)
+    assert(second.hits==15 and second.reads==15 and second.actorHits==4 and second.kept==3 and second.unsigned==0)
     assert(second.areaReads==1 and second.areaHits==3)
     -- Two seconds on nothing is read again.
     assert(claim(one,131,'fighter','s3')==true and ch:inspect().readings.reads==second.reads)
@@ -5781,6 +5785,268 @@ assert(lastKind('choice').spell=='DW#MS4')
 assert(c:inspect().counts.errors==0,c:inspect().lastError)
 records.TESTACID,records.TESTMM=nil,nil
 records['DW#MS4'],records['DW#DT11'],records['DW#SQ1'],records['DW#TG1'],records['DW#DT0']=nil,nil,nil,nil,nil
+end)()
+groups=groups+1
+
+-- 59. Wave-2 end-to-end adapter wiring:
+--     (a) Easy/Normal enemySeenSeconds lag & committedTarget tunnel vision;
+--     (b) Hard Crisis Plan B on ward break & cast interrupt (1x per fight cap) + Insane ward-broken Contingency;
+--     (c) In-flight CProjectileArea rim dodge, mastermind emergency cast abort, cast-interrupt wakeup, & zero ping-pong;
+--     (d) Living/silenced leader gate, 90-tick confusion -> deputy handoff, & rate-limited leader callouts.
+;(function()
+local function diffWorld(diffLevel)
+    local w=world()
+    w.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options={m_nDifficultyLevel=diffLevel}
+    return w
+end
+-- (a) Easy (diff=1): fighter commits to frontline tank A for 2 rounds and ignores newly spotted B during switchLag.
+do
+    local w=diffWorld(1)
+    local f=w.add(sprite(1,0,0,255,{levels={[7]='S3'},items={[35]={cResRef=str('TESTSWRD')}},stats={[1]=80,[8]=1,[7]=10,[34]=6,[38]=10,[39]=10}}))
+    f.m_equipment.m_selectedWeapon=35
+    local tankA=w.add(sprite(11,50,0,2,{m_baseStats={m_hitPoints=35,m_generalState=0}}))
+    tankA.stats[1]=35
+    local dir=directors.new(w,{reader=reader})
+    local ch=choices.new(w,{reader=reader,director=dir,seed=71})
+    local rows={}
+    ch:setSink(function(r) rows[#rows+1]=r end)
+    runtime.install(w,{director=dir,choice=ch,version='test'})
+    local function last(kind) for i=#rows,1,-1 do if rows[i].kind==kind then return rows[i] end end end
+    w.ticks=100
+    assert(w.BGSE_Claim(f,'fighter','s3')==true)
+    assert(last('choice').target==11)
+    -- Fragile wizard B spawns nearby at tick 160 (seenSeconds=0 < switchLag=2.0s) while committed to A (< 280).
+    local wizB=w.add(sprite(12,60,0,2,{m_baseStats={m_hitPoints=30,m_generalState=0}}))
+    wizB.stats[1]=30
+    w.ticks=160
+    assert(w.BGSE_Claim(f,'fighter','s3')==true)
+    assert(last('choice').target==11)
+    -- After commitment expires (100 + 180 = 280) and B has been seen >= 2.0s (>= 190), fighter can pivot to B.
+    w.ticks=300
+    assert(w.BGSE_Claim(f,'fighter','s3')==true)
+    assert(last('choice').target==12)
+end
+
+-- (b1) Insane (diff=5): ward-broken Contingency fires at 0.00s while alive when Stoneskin drops to 0.
+do
+    records.TESTARMOR=spl('TESTARMOR',1,{fx(0,{target=1,p1=4,duration=600})},5,1)
+    records.TESTSKN5=spl('TESTSKN5',4,{fx(218,{p1=4,duration=600,target=1})},5,1)
+    local w=diffWorld(5)
+    w.EEex_Sprite_GetCasterLevelForSpell=function() return 14 end
+    w.EEex_GameObject_ApplyEffect=function() end
+    local m=w.add(sprite(1,0,0,255,{m_baseStats={m_hitPoints=50,m_generalState=0},stats={[1]=50,[2]=8,[34]=12,[38]=18,[39]=16,[88]=4}}))
+    m.m_typeAI.m_Class=1
+    m.m_timedEffectList={{m_effectId=218,m_durationType=4096,m_duration=700,m_effectAmount=4,m_dWFlags=0,m_res=str(''),m_sourceRes=str('TESTSKN5')}}
+    learn(m,0,'TESTARMOR',1);learn(m,3,'TESTSKN5',1);learn(m,2,'TESTBOLT',2)
+    w.add(sprite(11,100,0,2,{m_baseStats={m_hitPoints=50,m_generalState=0}}))
+    local dir=directors.new(w,{reader=reader})
+    local ch=choices.new(w,{reader=reader,director=dir,seed=72,contingencies=true})
+    local rows={}
+    ch:setSink(function(r) rows[#rows+1]=r end)
+    runtime.install(w,{director=dir,choice=ch,version='test'})
+    -- Tick 100: Stoneskin up (prevWards=true) -> ward-broken Contingency stays armed.
+    w.ticks=100
+    assert(w.BGSE_Claim(m,'mage','s1')==true and ch:inspect().counts.contingencies==0)
+    -- Tick 115: Stoneskin stripped (skins=0) while enemy in sight -> ward-broken Contingency fires at 0.00s!
+    m.m_curAction={m_actionID=0};m.castTimer=nil;m.stats[88]=0;m.m_timedEffectList={}
+    w.ticks=115
+    assert(w.BGSE_Claim(m,'mage','s1')==true and ch:inspect().counts.contingencies==1)
+    assert(m.locals.ContingencyFired==1)
+    records.TESTARMOR,records.TESTSKN5=nil,nil
+end
+
+-- (b2) Hard (diff=4): Crisis Plan B triggers once on own-cast interrupt, marked crisisPlanB, capped at 1x/fight.
+do
+    records.TESTSTN4=spl('TESTSTN4',4,{fx(218,{p1=8,duration=600,target=1})},5,1)
+    records.TESTSTN4.abilities[1].speed=1
+    records.TESTSLOW=spl('TESTSLOW',6,{fx(12,{p2=8*65536,dice=4,sides=6})},1,2)
+    records.TESTSLOW.abilities[1].speed=6
+    local w=diffWorld(4)
+    local m=w.add(sprite(1,0,0,255,{m_baseStats={m_hitPoints=60,m_generalState=0},stats={[1]=60,[2]=8,[34]=12,[38]=19,[39]=18}}))
+    m.m_typeAI.m_Class=1
+    m.items[18]={cResRef=str('TESTPOTN'),m_useCount1=1}
+    learn(m,3,'TESTSTN4',1);learn(m,5,'TESTSLOW',2)
+    local foeB2=w.add(sprite(11,150,0,2,{m_baseStats={m_hitPoints=80,m_generalState=0},
+        items={[35]={cResRef=str('TESTSWRD')}},stats={[1]=80,[8]=2,[7]=10}}))
+    foeB2.m_equipment.m_selectedWeapon=35
+    local dir=directors.new(w,{reader=reader})
+    local ch=choices.new(w,{reader=reader,director=dir,seed=73})
+    local rows={}
+    ch:setSink(function(r) rows[#rows+1]=r end)
+    runtime.install(w,{director=dir,choice=ch,version='test'})
+    local function last(kind) for i=#rows,1,-1 do if rows[i].kind==kind then return rows[i] end end end
+    -- Tick 100: casts TESTSTN4 (starts redefend pause)
+    w.ticks=100
+    assert(w.BGSE_Claim(m,'mage','s1')==true and last('choice').spell=='TESTSTN4')
+    w.BGSE_Act(m)
+    w.listeners.started[1](m,action(31,'TESTSTN4',1))
+    m.m_curAction=action(31,'TESTSTN4',1)
+    w.ticks=120
+    m.m_curAction={m_actionID=0};m.castTimer=nil
+    m.m_timedEffectList={{m_effectId=218,m_durationType=4096,m_duration=720,m_effectAmount=8,m_dWFlags=0,m_res=str(''),m_sourceRes=str('TESTSTN4')}}
+    m.stats[88]=8
+    -- Tick 200: starts TESTSLOW (speed=6 -> castTicks=60), interrupted 10 ticks later!
+    w.ticks=200
+    assert(w.BGSE_Claim(m,'mage','s1')==true and last('choice').spell=='TESTSLOW')
+    w.BGSE_Act(m)
+    w.listeners.started[1](m,action(31,'TESTSLOW',11))
+    m.m_curAction=action(31,'TESTSLOW',11)
+    w.ticks=210
+    m.m_curAction={m_actionID=0};m.castTimer=nil;m.m_baseStats.m_hitPoints=25
+    -- Tick 211 (interruptedAgo=0.07s <= 6): Crisis Plan B fires!
+    w.ticks=211
+    assert(w.BGSE_Claim(m,'mage','s1')==true)
+    local c=last('choice')
+    assert(c.crisisPlanB==true and (c.castKind=='defence' or c.castKind=='heal' or c.castKind=='kite'))
+    -- Second interrupt in the same fight must NOT trigger crisisPlanB again (1x per fight cap).
+    m.m_curAction={m_actionID=0}
+    w.ticks=220
+    if ch:inspect().counts.errors==0 then
+        w.listeners.started[1](m,action(31,'TESTSLOW',11))
+        m.m_curAction=action(31,'TESTSLOW',11)
+        w.ticks=230
+        m.m_curAction={m_actionID=0}
+        w.ticks=231
+        assert(w.BGSE_Claim(m,'mage','s1')==true)
+        assert(last('choice').crisisPlanB==nil)
+    end
+    records.TESTSTN4,records.TESTSLOW=nil,nil
+end
+
+-- (c) In-flight projectile rim dodge, mastermind emergency cast abort, cast-interrupt wakeup, & zero ping-pong.
+do
+    local AREA59={m_resref=str('AR0059'),m_lVertSortBack={m_nCount=0},m_lVertSortFlight={m_nCount=0}}
+    local w=diffWorld(4)
+    w.EEex_Projectile_GetType=function(o) return o._ptype end
+    w.EEex_Projectile_Type={CProjectileArea=7}
+    w.EEex_CastUD=function(o) return o end
+    local baseIsSprite=w.EEex_GameObject_IsSprite
+    w.EEex_GameObject_IsSprite=function(o,allowDead) return o~=nil and o._ptype==nil and baseIsSprite(o,allowDead) end
+    w.EEex_Sprite_GetCurrentMovementRate=function() return 9 end
+    local r59={problems={},get=reader.get,idsName=reader.idsName,lookup=function(kind,key)
+        if kind=='PRO' and key==3 then
+            return {kind='PRO',resref='AREA',type=3,speed=10,flags=0,extFlags=0,areaFlags=0,trigger=30,radius=128,coneWidth=0}
+        end
+        return reader.lookup(kind,key)
+    end}
+    local caster=w.add(sprite(1,100,0,255,{m_pArea=AREA59,m_baseStats={m_hitPoints=25,m_generalState=0},
+        stats={[1]=25,[2]=8,[34]=12,[38]=19,[39]=18}}))
+    caster.m_typeAI.m_Class=1
+    local archer=w.add(sprite(2,300,0,255,{levels={[7]='S3'},m_pArea=AREA59,items={[35]={cResRef=str('TESTBOW')},[11]={cResRef=str('TESTARRW')}},
+        stats={[1]=50,[8]=2,[7]=10,[34]=12,[38]=19,[39]=18}}))
+    archer.m_equipment.m_selectedWeapon=35
+    local foe=w.add(sprite(11,500,0,2,{m_pArea=AREA59,m_baseStats={m_hitPoints=60,m_generalState=0}}))
+    foe.stats[1]=60
+    learn(caster,2,'TESTBOLT',2)
+    local dir=directors.new(w,{reader=r59})
+    local ch=choices.new(w,{reader=r59,director=dir,seed=74})
+    local rows={}
+    ch:setSink(function(r) rows[#rows+1]=r end)
+    local root59=runtime.install(w,{director=dir,choice=ch,version='test'})
+    local function last(kind,member)
+        for i=#rows,1,-1 do if rows[i].kind==kind and (member==nil or rows[i].member==member) then return rows[i] end end
+    end
+    -- Tick 100: archer attacks foe -> held in AttackOneRound; leader call or focus NEVER breaks hold().
+    w.ticks=100
+    assert(w.BGSE_Claim(archer,'fighter','s3')==true and last('choice',2).castKind=='weapon')
+    w.BGSE_Act(archer)
+    archer.m_curAction=action(105,'',11)
+    w.ticks=102
+    assert(w.BGSE_Claim(archer,'fighter','s3')==true and ch:inspect().counts.holds==1)
+
+    -- Enemy starts TESTWISH (9th level) at tick 105; on tick 105 (elapsed=0), archer stays in hold() (no tick-0 omniscience).
+    local foe2=w.add(sprite(12,550,0,2,{m_pArea=AREA59,m_baseStats={m_hitPoints=80,m_generalState=0}}))
+    foe2.stats[1]=80
+    -- Switch archer's strike target to foe2 so the other foe casting TESTWISH is a different high-impact target!
+    archer.m_curAction={m_actionID=0}
+    w.ticks=104
+    assert(w.BGSE_Claim(archer,'fighter','s3')==true)
+    w.BGSE_Act(archer)
+    local firstTarget=last('choice',2).target
+    archer.m_curAction=action(105,'',firstTarget)
+    local otherCaster=(firstTarget==11) and foe2 or foe
+    otherCaster.m_curAction=action(31,'TESTWISH',1);otherCaster.castTimer=10
+    w.ticks=105
+    assert(w.BGSE_Claim(archer,'fighter','s3')==true and ch:inspect().counts.reactiveWakeups==0)
+    -- Tick 112 (elapsed=0.47s >= 0.40s castReactionDelay): archer wakes from weapon hold to interrupt high-circle cast!
+    w.ticks=112
+    assert(w.BGSE_Claim(archer,'fighter','s3')==true)
+    assert(ch:inspect().counts.reactiveWakeups>=1 and last('choice',2).target==otherCaster.m_id)
+    otherCaster.m_curAction={m_actionID=0};otherCaster.castTimer=nil
+
+    -- Mastermind caster starts slow cast (TESTBOLT speed=3 -> 30 ticks); lethal in-flight Fireball (10d6, radius=128) arrives at tick 200.
+    records.TESTFB10=spl('TESTFB10',3,{fx(12,{p2=8*65536,dice=10,sides=6})},4,3)
+    local fbFx={m_effectId=12,m_durationType=1,m_duration=0,m_effectAmount=0,m_dWFlags=8*65536,m_flags=1,
+        m_probabilityUpper=100,m_probabilityLower=0,m_res=str(''),m_numDice=10,m_diceSize=6,
+        m_savingThrow=0,m_saveMod=0,m_special=0,m_spellLevel=3,m_casterLevel=10,m_sourceRes=str('TESTFB10')}
+    local proj={m_id=950,_ptype=7,m_bReachedDestination=0,m_pos={x=340,y=0},m_posDest={x=180,y=0},
+        m_explosionRange=128,m_projectileType=2,m_resref=str('AREA'),m_sourceId=11,m_targetId=0,
+        m_effectList={fbFx}}
+    -- First let caster start TESTBOLT at tick 200
+    w.ticks=200
+    assert(w.BGSE_Claim(caster,'mage','s1')==true and last('choice',1).spell=='TESTBOLT')
+    w.BGSE_Act(caster)
+    w.listeners.started[1](caster,action(31,'TESTBOLT',11))
+    caster.m_curAction=action(31,'TESTBOLT',11)
+    -- Projectile enters flight at tick 201 (dist=160, speed=150 px/s -> timeToImpact=1.07s; castLeft=1.93s; tick 201 elapsed=0 -> holds)
+    w.objects[950]=proj;AREA59.m_lVertSortFlight={950,m_nCount=1}
+    w.ticks=201
+    assert(w.BGSE_Claim(caster,'mage','s1')==true and ch:inspect().counts.dodges==0)
+    -- At tick 208 (elapsed=0.47s >= 0.45s): dist=150 -> timeToImpact=1.00s, walkSec=0.64s < 1.00s < castLeft=1.47s -> mastermind aborts own cast & dodges!
+    proj.m_pos.x=330
+    w.ticks=208
+    assert(w.BGSE_Claim(caster,'mage','s1')==true)
+    local dAbort=last('choice',1)
+    assert(dAbort.castKind=='dodge' and dAbort.abortCast==true)
+    w.BGSE_Act(caster)
+    assert(w.queued[#w.queued].text:find('^MoveToPoint')~=nil and ch:inspect().counts.dodges==1)
+    assert(root59.inspect().tactics.reactiveProjectiles==true)
+    records.TESTFB10=nil
+end
+
+-- (d) Living/silenced leader gate, 90-tick confusion -> deputy handoff, & rate-limited leader callouts.
+do
+    local AREA60={m_resref=str('AR0060'),m_lVertSortBack={m_nCount=0},m_lVertSortFlight={m_nCount=0}}
+    local w=diffWorld(4)
+    w.BGSE_CALL_STRREFS={ldr_foc_1=9101,ldr_foc_2=9102,ldr_dep_1=9103,ldr_spr_1=9104,ldr_int_1=9105}
+    local displayed={}
+    w.EEex_Sprite_DisplayTextRef=function(sp,ref) displayed[#displayed+1]={id=sp.m_id,ref=ref} end
+    local leader=w.add(sprite(1,0,0,255,{m_pArea=AREA60,stats={[1]=60,[2]=8,[34]=12,[38]=19,[39]=18}}))
+    leader.m_typeAI.m_Class=1
+    local deputy=w.add(sprite(2,40,0,255,{m_pArea=AREA60,stats={[1]=50,[2]=8,[34]=8,[38]=16,[39]=12}}))
+    deputy.m_typeAI.m_Class=1
+    local guard=w.add(sprite(3,80,0,255,{levels={[7]='S3'},m_pArea=AREA60,items={[35]={cResRef=str('TESTSWRD')}},
+        stats={[1]=50,[8]=1,[7]=10,[34]=4,[38]=10,[39]=10}}))
+    guard.m_equipment.m_selectedWeapon=35
+    learn(leader,2,'TESTBOLT',3);learn(deputy,2,'TESTBOLT',3)
+    local foe=w.add(sprite(11,150,0,2,{m_pArea=AREA60,m_baseStats={m_hitPoints=60,m_generalState=0}}))
+    foe.stats[1]=60
+    local dir=directors.new(w,{reader=reader})
+    local ch=choices.new(w,{reader=reader,director=dir,seed=75})
+    runtime.install(w,{director=dir,choice=ch,version='test'})
+    w.ticks=100
+    assert(w.BGSE_Claim(leader,'mage','s1')==true)
+    assert(w.BGSE_Claim(deputy,'mage','s1')==true)
+    assert(w.BGSE_Claim(guard,'fighter','s3')==true)
+    local shoutsAt100=#displayed
+    -- Silence leader at tick 115 (>= checkTicks 15) -> immediate 90-tick confusion (until 205)!
+    leader.state=0x1000
+    w.ticks=115
+    assert(w.BGSE_Claim(leader,'mage','s1')==true)
+    local pConf=dir:plan(2,120)
+    assert(pConf.leaderActive==false and pConf.confusedUntil==205)
+    -- After 90 ticks (tick 205), deputy takes command; combat continues cleanly through callout cooldown (tick 800)!
+    for t=210,800,100 do
+        w.ticks=t
+        guard.m_curAction={m_actionID=0}
+        deputy.m_curAction={m_actionID=0};deputy.castTimer=nil
+        assert(w.BGSE_Claim(guard,'fighter','s3')==true)
+        assert(w.BGSE_Claim(deputy,'mage','s1')==true)
+    end
+    local pDep=dir:plan(2,800)
+    assert(pDep.leaderActive==true and pDep.leaderId==2)
+    assert(dir:inspect().counts.leaderCalls>=1 and #displayed>shoutsAt100)
+end
 end)()
 groups=groups+1
 

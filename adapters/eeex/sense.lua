@@ -21,6 +21,21 @@ local M={}
 -- A sprite's default visual range in EEex's area search.
 M.sightRange=448
 M.GOOD_CUTOFF,M.EVIL_CUTOFF=30,200
+M.ticksPerSecond=15
+-- Baseline walking speed in world-units/sec (matching zones.walkSpeed / threat.stride) and
+-- standard engine movement rate (9).
+M.baseSpeed=100
+M.baseMovementRate=9
+M.defaultProjectileSpeed=20
+M.hasted=0x8000
+M.slowed=0x10000
+M.rageStates={34,39,76,77,78,104}
+M.burstSpells={
+    SPCL900='whirlwind',SPCL901='whirlwind',
+    SPCL144='kai',['C0KN#04']='kai',
+    SPCL152='enrage',SPCL321='enrage',SPIN117='enrage',['C0BER#00']='enrage',
+    SPWI613='improvedHaste',DWSW613='improvedHaste',
+}
 -- STATS.IDS: MAXHITPOINTS, RESISTMAGIC, HELD, SANCTUARY, SEEINVISIBLE, TRUE_SIGHT, LEVELDRAIN,
 -- ENTANGLE, WEB, MINHITPOINTS (opcode 208 sets it, IESDP).
 M.stats={maxHp=1,mr=18,held=58,sanctuary=63,seeInvisible=81,trueSight=118,levelDrain=200,entangle=62,web=67,
@@ -133,7 +148,17 @@ M.conditions={[39]='sleep',[3]='berserk',[24]='panic',[45]='stun',[210]='stun',[
     [165]='pause',[25]='poison'}
 M.abilityDrain={[6]=true,[10]=true,[15]=true,[19]=true,[44]=true,[49]=true}
 
-local function band(g,a,b) return g.EEex_BAnd(a,b) end
+local function band(g,a,b)
+    if type(g)=='table' and type(g.EEex_BAnd)=='function' then return g.EEex_BAnd(a,b) end
+    a,b=(tonumber(a) or 0)%4294967296,(tonumber(b) or 0)%4294967296
+    local r,bit=0,1
+    while a>0 and b>0 do
+        local x,y=a%2,b%2
+        if x==1 and y==1 then r=r+bit end
+        a,b,bit=(a-x)/2,(b-y)/2,bit*2
+    end
+    return r
+end
 local function stat(g,sprite,n)
     local value=g.EEex_Sprite_GetStat(sprite,n)
     if type(value)=='number' then return value end
@@ -251,6 +276,43 @@ local function copied(t)
     for k,v in pairs(t) do c[k]=v end
     return c
 end
+local fallbackSession=setmetatable({},{__mode='k'})
+local function sessionTable(g,memory,bucket)
+    if type(memory)=='table' then
+        memory[bucket]=memory[bucket] or {}
+        return memory[bucket]
+    end
+    if type(g)~='table' then return {} end
+    local m=fallbackSession[g]
+    if not m then m={};fallbackSession[g]=m end
+    m[bucket]=m[bucket] or {}
+    return m[bucket]
+end
+local function trimBucket(t)
+    local n=0
+    for _ in pairs(t) do n=n+1 end
+    if n>=M.memoryLimit then
+        for k in pairs(t) do t[k]=nil end
+    end
+end
+local function movementRate(g,sprite)
+    local fn=type(g)=='table' and rawget(g,'EEex_Sprite_GetCurrentMovementRate')
+    if type(fn)=='function' then
+        local ok,rate=pcall(fn,sprite)
+        if ok and type(rate)=='number' and rate>0 then return rate end
+    end
+    local okD,rate=pcall(function() return sprite.m_derivedStats.m_nMovementRate end)
+    if okD and type(rate)=='number' and rate>0 then return rate end
+    return nil
+end
+local function computeSpeed(g,state,moveRate)
+    local speed=(type(moveRate)=='number' and moveRate>0) and (moveRate*M.baseSpeed/M.baseMovementRate) or M.baseSpeed
+    local hasted=band(g,state,M.hasted)~=0
+    local slowed=band(g,state,M.slowed)~=0
+    if hasted and not slowed then speed=speed*2
+    elseif slowed and not hasted then speed=speed*0.5 end
+    return speed
+end
 local function standing(g,sprite)
     local minimum=stat(g,sprite,M.stats.minHp)
     local held=stat(g,sprite,M.stats.held)
@@ -261,7 +323,8 @@ local function standing(g,sprite)
         rooted=stat(g,sprite,M.stats.entangle)>0 or stat(g,sprite,M.stats.web)>0,
         minHp=minimum>0 and minimum or 0,minHpFrom=minimum>0 and M.minimumSources(g,sprite) or nil,
         backstab=stat(g,sprite,M.backstab.multiplier),
-        backstabImmune=stat(g,sprite,M.backstab.immune)>0 or barbarian(sprite)}
+        backstabImmune=stat(g,sprite,M.backstab.immune)>0 or barbarian(sprite),
+        moveRate=movementRate(g,sprite)}
 end
 function M.actor(g,sprite,memory,tick,shared)
     local id=sprite.m_id
@@ -275,6 +338,9 @@ function M.actor(g,sprite,memory,tick,shared)
     end
     local state=g.EEex_Sprite_GetState(sprite)
     local action=sprite.m_curAction
+    if not M.breakable[action and action.m_actionID] then
+        if type(memory)=='table' and type(memory.castObs)=='table' then memory.castObs[id]=nil end
+    end
     local target=action.m_acteeID
     local actee=target and target.m_Instance
     local mirror=sprite.m_nMirrorImages
@@ -289,7 +355,8 @@ function M.actor(g,sprite,memory,tick,shared)
         rooted=s.rooted,
         minHp=s.minHp,minHpFrom=s.minHpFrom,
         backstab=s.backstab,
-        backstabImmune=s.backstabImmune,facing=facing(sprite)}
+        backstabImmune=s.backstabImmune,facing=facing(sprite),
+        speed=computeSpeed(g,state,s.moveRate)}
     if not shared then return actor end
     if memory.actors[id]==nil then
         if memory.actorCount>=M.memoryLimit then memory.actors,memory.actorCount={},0 end
@@ -330,7 +397,8 @@ end
 -- (settled); without, only a creature with no timed effect at all counts as settled.
 function M.memory(g)
     return {entries={},count=0,hits=0,reads=0,unsigned=0,areas={},areaCount=0,areaHits=0,areaReads=0,areaUnsigned=0,
-        actors={},actorCount=0,actorHits=0,game=type(g)=='table' and g or nil}
+        actors={},actorCount=0,actorHits=0,castObs={},burstObs={},projObs={},projCache={},zonePayloads={},
+        game=type(g)=='table' and g or nil}
 end
 -- Whether none of a creature's timed effects (count of them: t) runs out or waits to begin (M.lasting). A
 -- list that cannot be walked counts as one that has such an effect.
@@ -502,15 +570,143 @@ function M.spellOf(action)
     return M.prefixes[math.floor(number/1000)]..string.format('%03d',number%1000)
 end
 -- The cast a creature is in that damage can break (M.breakable), as plain values: its spell
--- (resref) and the count of its casting aura (timer, -1 while the aura is free; it counts from 0
--- when the casting begins); nil for none.
-function M.casting(g,sprite)
+-- (resref), casting aura count (timer, -1 while free), optional SPL metadata (school, level,
+-- speed when reader is passed), and humanized observation timestamps (startedAt, elapsedSeconds)
+-- tracked in session memory when tick is provided (reset when cast action ends or target changes).
+function M.casting(g,sprite,tick,memory,reader)
+    if type(tick)=='table' then memory,tick=tick,memory end
+    if sprite==nil then return nil end
+    local id=sprite.m_id
     local action=sprite.m_curAction
-    if not M.breakable[action.m_actionID] then return nil end
+    if not action or not M.breakable[action.m_actionID] then
+        if id~=nil then sessionTable(g,memory,'castObs')[id]=nil end
+        return nil
+    end
     local resref=M.spellOf(action)
-    if not resref then return nil end
-    local timer=g.EEex_Sprite_GetCastTimer(sprite)
-    return {resref=resref,timer=type(timer)=='number' and timer or -1}
+    if not resref then
+        if id~=nil then sessionTable(g,memory,'castObs')[id]=nil end
+        return nil
+    end
+    local okT,rawTimer=pcall(g.EEex_Sprite_GetCastTimer,sprite)
+    local timer=(okT and type(rawTimer)=='number') and rawTimer or -1
+    local targetKey='none'
+    local okAct,actee=pcall(function() return action.m_acteeID and action.m_acteeID.m_Instance end)
+    if okAct and type(actee)=='number' and actee>=0 then
+        targetKey='id:'..actee
+    else
+        local okPt,px,py=pcall(function() return action.m_dest.x,action.m_dest.y end)
+        if okPt and type(px)=='number' and type(py)=='number' then targetKey='pt:'..px..':'..py end
+    end
+    local startedAt,elapsedSeconds
+    if type(tick)=='number' and id~=nil then
+        local store=sessionTable(g,memory,'castObs')
+        local obs=store[id]
+        if not obs or obs.resref~=resref or obs.action~=action.m_actionID or obs.target~=targetKey
+            or tick<obs.startedAt or (timer>=0 and type(obs.lastTimer)=='number' and timer<obs.lastTimer) then
+            trimBucket(store)
+            obs={resref=resref,action=action.m_actionID,target=targetKey,startedAt=tick,lastTimer=timer}
+            store[id]=obs
+        else
+            obs.lastTimer=timer
+        end
+        startedAt=obs.startedAt
+        elapsedSeconds=math.max(0,(tick-startedAt)/M.ticksPerSecond)
+    end
+    local school,level,speed
+    if type(reader)=='table' and type(reader.get)=='function' then
+        local okRec,rec=pcall(reader.get,'SPL',resref)
+        if okRec and type(rec)=='table' then
+            if type(rec.school)=='number' then school=rec.school end
+            if type(rec.level)=='number' then level=rec.level end
+            local casterLevel=1
+            local getCL=type(g)=='table' and rawget(g,'EEex_Sprite_GetCasterLevelForSpell')
+            if type(getCL)=='function' then
+                local okCL,cl=pcall(getCL,sprite,resref,false)
+                if okCL and type(cl)=='number' and cl>=1 then casterLevel=cl end
+            end
+            local idx=spells.abilityForLevel(rec,casterLevel)
+            local ab=idx and type(rec.abilities)=='table' and rec.abilities[idx]
+            if type(ab)=='table' and type(ab.speed)=='number' then speed=ab.speed end
+        end
+    end
+    return {resref=resref,timer=timer,school=school,level=level,speed=speed,
+        startedAt=startedAt,elapsedSeconds=elapsedSeconds}
+end
+
+local RAGE_SET={}
+for _,st in ipairs(M.rageStates) do RAGE_SET[st]=true end
+local BURST_KINDS={'whirlwind','kai','enrage','improvedHaste'}
+
+local function scanBurstEffects(g,sprite,tick)
+    local raw={}
+    local list=sprite.m_timedEffectList
+    local iterate=type(g)=='table' and rawget(g,'EEex_Utility_IterateCPtrList')
+    if list~=nil and type(iterate)=='function' then
+        local seen=0
+        pcall(iterate,list,function(e)
+            seen=seen+1
+            if seen>M.maxEffects then return true end
+            local durType=e.m_durationType
+            if durType==M.timedEffect and type(tick)=='number' and number(e.m_duration)<=tick then return end
+            local source=name(e.m_sourceRes)
+            local byRes=M.burstSpells[source]
+            if byRes then raw[byRes]=true end
+            local op=e.m_effectId
+            if op==16 and number(e.m_dWFlags)==1 then raw.improvedHaste=true
+            elseif op==1 and number(e.m_dWFlags)==1 and number(e.m_effectAmount)>=5 then raw.whirlwind=true
+            elseif op==250 and number(e.m_effectAmount)>=10 then raw.kai=true
+            elseif op==328 and RAGE_SET[number(e.m_dWFlags)] then raw.enrage=true end
+        end)
+    end
+    return raw
+end
+
+-- Observable enemy burst-buff markers (Whirlwind / Greater Whirlwind, Kai, Enrage / Berserker
+-- Rage / SPLSTATE rage states, Improved Haste), with first-seen tick tracking (startedAt,
+-- elapsedSeconds) in session memory for REACTIVE-01 §4.2B. Returns nil when none are active.
+function M.burst(g,sprite,tick,memory)
+    if sprite==nil then return nil end
+    local id=sprite.m_id
+    local scanned=recall(memory,sprite,tick,'burst',function() return scanBurstEffects(g,sprite,tick) end)
+    local raw={}
+    for _,k in ipairs(BURST_KINDS) do if scanned[k] then raw[k]=true end end
+    local spellState=type(g)=='table' and rawget(g,'EEex_Sprite_GetSpellState')
+    if type(spellState)=='function' and not raw.enrage then
+        for _,st in ipairs(M.rageStates) do
+            local ok,on=pcall(spellState,sprite,st)
+            if ok and on==true then raw.enrage=true;break end
+        end
+    end
+    local any=false
+    for _,k in ipairs(BURST_KINDS) do if raw[k] then any=true;break end end
+    if not any then
+        if id~=nil then sessionTable(g,memory,'burstObs')[id]=nil end
+        return nil
+    end
+    local startedAt,elapsedSeconds
+    if type(tick)=='number' and id~=nil then
+        local store=sessionTable(g,memory,'burstObs')
+        local obs=store[id]
+        if not obs or tick<(obs.startedAt or 0) then
+            trimBucket(store)
+            obs={byKind={},startedAt=tick}
+            store[id]=obs
+        end
+        local latest=0
+        for _,k in ipairs(BURST_KINDS) do
+            if raw[k] then
+                if not obs.byKind[k] then obs.byKind[k]=tick end
+                if obs.byKind[k]>latest then latest=obs.byKind[k] end
+            else
+                obs.byKind[k]=nil
+            end
+        end
+        obs.startedAt=latest
+        startedAt=latest
+        elapsedSeconds=math.max(0,(tick-latest)/M.ticksPerSecond)
+    end
+    return {whirlwind=raw.whirlwind,kai=raw.kai,enrage=raw.enrage,rage=raw.enrage,
+        improvedHaste=raw.improvedHaste,startedAt=startedAt,elapsedSeconds=elapsedSeconds}
 end
 
 -- The engine's own SPLPROT check, CRuleTables::IsProtectedFromSpell(row, stats, mine, value) as
@@ -873,13 +1069,29 @@ end
 -- (areaRecall, a part for each list): each of those is read anew every time, the others are not looked
 -- at again until their list changes its length. (Arrows come and go in the list of flying objects all
 -- through a fight, lab prof-camp-4; the standing creatures and objects are in another.)
-function M.zones(g,area,tick,memory)
-    local out,failed,last={},0,nil
-    if area==nil then return out,0 end
-    local getType,types,cast=g.EEex_Projectile_GetType,g.EEex_Projectile_Type,g.EEex_CastUD
+-- Classify and cache an area projectile's explosion effects (shared between M.zones and M.projectiles).
+function M.zonePayload(reader,id,resref,projectile,level,effects,memory,g)
+    local cache=sessionTable(g,memory,'zonePayloads')
+    local key=tostring(id)..':'..tostring(resref)..':'..tostring(level)..':'..tostring(projectile)
+    local cached=cache[key]
+    if cached~=nil then return cached or nil end
+    if type(effects)~='table' or #effects==0 then return nil end
+    local lookup=type(reader)=='table' and reader.lookup or nil
+    local ok,value=pcall(function()
+        local record={kind='SPL',resref=type(resref)=='string' and resref or '',name=0,flags=0,spellType=1,
+            exclusion=0,school=0,secondary=0,level=1,casting={},abilities={{form=1,flags=0,location=2,
+            target=4,targetCount=0,range=0,minLevel=1,speed=0,projectile=projectile,effects=effects}}}
+        return spells.classify(record,1,lookup,{level=math.max(1,tonumber(level) or 1)})
+    end)
+    cached=(ok and type(value)=='table') and value or false
+    trimBucket(cache)
+    cache[key]=cached
+    return cached or nil
+end
+
+local function areaProjectileCandidates(g,area,tick,memory)
+    local getType,types=g.EEex_Projectile_GetType,g.EEex_Projectile_Type
     local wanted=types.CProjectileArea
-    -- The objects that are area projectiles, or whose kind cannot be read (they fail again below), as
-    -- their id and the list they lie in.
     local found={}
     for _,listName in ipairs(M.areaLists) do
         local some=areaRecall(memory,area,tick,'zones/'..listName,{listName},function()
@@ -902,6 +1114,18 @@ function M.zones(g,area,tick,memory)
         end)
         for _,f in ipairs(some) do found[#found+1]=f end
     end
+    return found
+end
+
+function M.zones(g,area,tick,memory)
+    local out,failed,last={},0,nil
+    if area==nil then return out,0 end
+    local getType,types,cast=rawget(g,'EEex_Projectile_GetType'),rawget(g,'EEex_Projectile_Type'),rawget(g,'EEex_CastUD')
+    if type(getType)~='function' or type(types)~='table' or type(cast)~='function' or types.CProjectileArea==nil then
+        return out,0
+    end
+    local wanted=types.CProjectileArea
+    local found=areaProjectileCandidates(g,area,tick,memory)
     for _,f in ipairs(found) do
         local id,listName=f.id,f.list
         local object=g.EEex_GameObject_Get(id)
@@ -931,6 +1155,107 @@ function M.zones(g,area,tick,memory)
         end
     end
     table.sort(out,function(a,b) return a.id<b.id end)
+    return out,failed,last
+end
+
+-- In-flight area projectiles (CProjectileArea with m_bReachedDestination == 0), cached once per
+-- area per tick for REACTIVE-01 §4.1: reads .PRO speed (px/tick via reader), position, dest,
+-- radius, source, targetId / pointTargeted, timeToImpact (seconds), firstSeenTick &
+-- elapsedSeconds, and classified explosion payload (M.zonePayload).
+function M.projectiles(g,area,tick,reader,memory)
+    if type(reader)=='table' and type(reader.get)~='function' and reader.entries~=nil then
+        memory,reader=reader,nil
+    end
+    local out,failed,last={},0,nil
+    if area==nil then return out,0 end
+    local getType=type(g)=='table' and rawget(g,'EEex_Projectile_GetType')
+    local types=type(g)=='table' and rawget(g,'EEex_Projectile_Type')
+    local cast=type(g)=='table' and rawget(g,'EEex_CastUD')
+    if type(getType)~='function' or type(types)~='table' or type(cast)~='function' or types.CProjectileArea==nil then
+        return out,0
+    end
+    local okArea,areaKey=pcall(function() return text(area.m_resref:get()) end)
+    areaKey=okArea and areaKey or ''
+    local projCache=sessionTable(g,memory,'projCache')
+    if type(tick)=='number' and projCache[areaKey] and projCache[areaKey].tick==tick then
+        local c=projCache[areaKey]
+        return c.out,c.failed,c.last
+    end
+    local wanted=types.CProjectileArea
+    local found=areaProjectileCandidates(g,area,tick,memory)
+    local pObs=sessionTable(g,memory,'projObs')
+    for _,f in ipairs(found) do
+        local id,listName=f.id,f.list
+        local object=g.EEex_GameObject_Get(id)
+        if object~=nil and not g.EEex_GameObject_IsSprite(object,true) then
+            local ok,entry=pcall(function()
+                if getType(object)~=wanted then return nil end
+                local p=cast(object,'CProjectileArea')
+                if number(p.m_bReachedDestination)~=0 then return nil end
+                local x,y=number(p.m_pos.x),number(p.m_pos.y)
+                local dest={x=number(p.m_posDest.x),y=number(p.m_posDest.y)}
+                local radius=number(p.m_explosionRange)
+                local projectile=number(p.m_projectileType)+1
+                local pro=name(p.m_resref)
+                local okTid,tid=pcall(function() return p.m_targetId end)
+                local targetId=(okTid and type(tid)=='number' and tid>0) and tid or nil
+                local pointTargeted=(targetId==nil)
+                local proRec
+                if type(reader)=='table' then
+                    if pro~='' and type(reader.get)=='function' then
+                        local okP,r=pcall(reader.get,'PRO',pro)
+                        if okP and type(r)=='table' then proRec=r end
+                    end
+                    if not proRec and type(reader.lookup)=='function' then
+                        local okP,r=pcall(reader.lookup,'PRO',projectile)
+                        if okP and type(r)=='table' then proRec=r end
+                    end
+                end
+                local proSpeed=(proRec and type(proRec.speed)=='number' and proRec.speed>0) and proRec.speed or M.defaultProjectileSpeed
+                if radius<=0 and proRec and type(proRec.radius)=='number' and proRec.radius>0 then
+                    radius=proRec.radius
+                end
+                local effects,level,resref={},0,''
+                local n=0
+                g.EEex_Utility_IterateCPtrList(p.m_effectList,function(e)
+                    n=n+1
+                    if n>M.maxZoneEffects then return true end
+                    effects[#effects+1]=carried(g,e,tick)
+                    level=math.max(level,number(e.m_casterLevel))
+                    if resref=='' then resref=name(e.m_sourceRes) end
+                end)
+                local dist=targeting.distance({x=x,y=y},dest)
+                local pxPerSec=proSpeed*M.ticksPerSecond
+                local timeToImpact=(pxPerSec>0 and dist>0) and (dist/pxPerSec) or 0
+                local firstSeen,elapsedSeconds
+                if type(tick)=='number' then
+                    local prev=pObs[id]
+                    if type(prev)~='number' or tick<prev then
+                        trimBucket(pObs)
+                        pObs[id]=tick
+                        firstSeen=tick
+                    else
+                        firstSeen=prev
+                    end
+                    elapsedSeconds=math.max(0,(tick-firstSeen)/M.ticksPerSecond)
+                end
+                local spell=M.zonePayload(reader,id,resref,projectile,level,effects,memory,g)
+                local filter=type(spell)=='table' and type(spell.area)=='table' and spell.area.filter or 'all'
+                return {id=id,x=x,y=y,dest=dest,radius=radius,source=number(p.m_sourceId),
+                    targetId=targetId,pointTargeted=pointTargeted,projectile=projectile,pro=pro,
+                    proSpeed=proSpeed,speed=pxPerSec,distance=dist,timeToImpact=timeToImpact,
+                    firstSeenTick=firstSeen,elapsedSeconds=elapsedSeconds,level=level,resref=resref,
+                    list=listName,effects=effects,spell=spell,filter=filter}
+            end)
+            if not ok then failed=failed+1;last=tostring(entry)
+            elseif entry then out[#out+1]=entry end
+        end
+    end
+    table.sort(out,function(a,b) return a.id<b.id end)
+    if type(tick)=='number' then
+        trimBucket(projCache)
+        projCache[areaKey]={tick=tick,out=out,failed=failed,last=last}
+    end
     return out,failed,last
 end
 
@@ -1099,7 +1424,11 @@ function M.frame(g,sprite,tick,detailed,memory)
             if targeting.charmed(entry) then entry.player=partyPlace(g,object) end
             frame.allies[#frame.allies+1]=entry
         else
-            if detailed then M.details(g,object,entry,memory,tick) end
+            if detailed then
+                M.details(g,object,entry,memory,tick)
+                entry.burst=M.burst(g,object,tick,memory)
+                if entry.burst and entry.burst.enrage then entry.raging=true end
+            end
             frame.enemies[#frame.enemies+1]=entry
         end
     end
