@@ -6357,16 +6357,80 @@ M.ORDERS={
         prebuff={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},prebuffFrom=3},
 }
 
--- Boss arena exit travel-region names keyed by area resref (BG1-in-EET BG* and standalone AR*).
+-- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
+-- plus standalone BG:EE AR5405/AR1803/AR0615/AR2101). String entries match travel triggers
+-- (type 2); {name=..., type=1} entries match explicit script portals (e.g. Watcher's Keep / Odamaron).
 M.ARENA_LOCKS={
+    -- BG1 (EET BG* + non-colliding standalone BG:EE aliases)
     BG5405={'Door5404'},
     AR5405={'Door5404'},
+    BG1901={'DOOR1900'},
     BG2101={'Door2100'},
-    AR2101={'Door2100'},
+    AR2101={'Door2100','EXIT2100'},
     BG1803={'Door1802','Door1801'},
     AR1803={'Door1802','Door1801'},
     BG0615={'Door0614','Door0621'},
     AR0615={'Door0614','Door0621'},
+    BG1009={'DOOR1008','DOOR1010'},
+    BG1010={'DOOR1008','DOOR1009'},
+    BG1504={'DOOR1503'},
+    BG0506={'DOOR0514'},
+    BG0516={'DOOR0514'},
+    BG1002={'DOOR1003'},
+    BG5506={'DOOR2619','DOOR2626'},
+    BG0125={'DOOR0123'},
+    BG0108={'DOOR0200','DOOR0109A','DOOR0109B','DOOR0111'},
+    -- Siege of Dragonspear (excludes mass battles BD2000/BD3000/BD4000/BD4300)
+    BD1200={'TRANBD1100'},
+    BD7110={'TRANBD7100'},
+    BD7210={'TRAN_BD7200','TRANBD7220'},
+    BD7230={'TRANBD7220'},
+    BD5110={'TRANBD5100'},
+    BD5300={'TRANBD5100'},
+    -- BG2 SoA (Liches & major boss arenas)
+    AR0082={'TRAN0021'},
+    AR0331={'TRAN0330'},
+    AR0528={'TRAN0527'},
+    AR0206={'TRAN0201A','TRAN0201B'},
+    AR2207={'TRAN2200'},
+    AR0205={'TRAN0201','TRAN0202'},
+    AR0410={'TRAN0412B','TRAN0419','TRAN0420'},
+    AR0414={'EXIT0414'},
+    AR0705={'TRAN0701','TRAN0500'},
+    AR0804={'TRAN0801','TRAN0808'},
+    AR0808={'TRAN0800','TRAN0802','TRAN0804','TRAN0809'},
+    AR0809={'TRAN0808'},
+    AR0907={'TRAN0906A','TRAN0906B'},
+    AR1203={'TRAN1202'},
+    AR1301={'TRAN1303'},
+    AR1402={'TRAN1400','TRAN1401','TRAN1404'},
+    AR1512={'DOOR1513','DOOR1513A','DOOR1514'},
+    AR2400={'TRAN2100'},
+    AR2806={'TRAN2805'},
+    AR2807={'TRAN2800'},
+    AR2808={'TRAN2800'},
+    AR2901={'TRAN2900'},
+    AR2902={'TRAN2900'},
+    AR2903={'TRAN2900'},
+    AR2904={'TRAN2900'},
+    AR2905={'TRAN2900'},
+    -- ToB & Watcher's Keep (includes type-1 script portals)
+    AR3027={'TRAN3022'},
+    AR3024={'TRAN3019'},
+    AR3021={'TRAN3017'},
+    AR3015={{name='TRAN3014',type=1},{name='TRAN3016',type=1}},
+    AR3020={{name='TRAN3000',type=1},{name='TRAN3019',type=1}},
+    AR5002={'TRAN5000','TRAN5001'},
+    AR5006={'TRAN5000','TRAN5007'},
+    AR5007={'TRAN5001','TRAN5006','TRAN5013'},
+    AR5204={'TRAN5201'},
+    AR6003={'TRAN6001'},
+    AR6004={'TRAN6001','TRAN6005'},
+    AR6005={'TRAN6004'},
+    AR6012={'TRAN6001'},
+    AR6105={'TRAN6104','TRAN6106'},
+    AR6108={'TRAN6100','TRAN6107'},
+    AR6110={{name='TRAN6104',type=1}},
 }
 
 local function copy(v)
@@ -21382,9 +21446,11 @@ local M={}
 
 M.DEACTIVATED_BIT=0x100
 M.DEAD_STATE_MASK=0xFC0
+M.TRIGGER_INFO=1
 M.TRIGGER_TRAVEL=2
 M.HOSTILE_MIN_EA=200
 M.CHARMED_PC_EA=254
+M.ANNOUNCE_COOLDOWN_TICKS=225
 
 local TICK_MENU=[[
 menu
@@ -21429,11 +21495,19 @@ local function normalizeLocks(raw)
     if type(raw)~='table' then return byArea end
     for area,names in pairs(raw) do
         if type(area)=='string' and area~='' and type(names)=='table' then
-            local want={}
-            for _,name in ipairs(names) do
-                if type(name)=='string' and name~='' then want[name:upper()]=true end
+            local want={type2={},type1={}}
+            for _,entry in ipairs(names) do
+                if type(entry)=='string' and entry~='' then
+                    want.type2[entry:upper()]=true
+                elseif type(entry)=='table' and type(entry.name)=='string' and entry.name~='' then
+                    if entry.type==M.TRIGGER_INFO then
+                        want.type1[entry.name:upper()]=true
+                    else
+                        want.type2[entry.name:upper()]=true
+                    end
+                end
             end
-            if next(want)~=nil then byArea[area:upper()]=want end
+            if next(want.type2)~=nil or next(want.type1)~=nil then byArea[area:upper()]=want end
         end
     end
     return byArea
@@ -21518,9 +21592,11 @@ local function collectTriggers(g,area,want)
                 local obj=getObj(id)
                 if obj and obj.m_objectType==trigType then
                     local trig=type(castObj)=='function' and castObj(obj) or obj
-                    if trig and trig.m_triggerType==M.TRIGGER_TRAVEL then
+                    if trig then
+                        local ttype=trig.m_triggerType
                         local name=readText(trig.m_scriptName)
-                        if want[name] then
+                        if (ttype==M.TRIGGER_TRAVEL and want.type2[name])
+                            or (ttype==M.TRIGGER_INFO and want.type1[name]) then
                             out[#out+1]={name=name,trig=trig}
                         end
                     end
@@ -21716,19 +21792,32 @@ function M.new(g,options)
         return false
     end
 
-    local function announce(speaker)
+    local lastAnnounceTick=nil
+    local lastAnnounceArea=nil
+    local announceCooldown=type(options.announceCooldown)=='number' and options.announceCooldown or M.ANNOUNCE_COOLDOWN_TICKS
+
+    local function announce(speaker,areaKey,tick)
         if hook.ini(g,'Shouts')==0 then return end
+        if announceCooldown>0 and tick~=nil and lastAnnounceTick~=nil and lastAnnounceArea==areaKey
+            and (tick-lastAnnounceTick)>=0 and (tick-lastAnnounceTick)<announceCooldown then
+            return
+        end
         local display=rawget(g,'EEex_Sprite_DisplayTextRef')
         if type(display)~='function' or not speaker then return end
         local refs=rawget(g,'BGSE_CALL_STRREFS')
         local strref=type(refs)=='table' and refs.arena_locked or nil
-        if type(strref)=='number' then pcall(display,speaker,strref,{overHead=true}) end
+        if type(strref)=='number' then
+            lastAnnounceTick=tick
+            lastAnnounceArea=areaKey
+            pcall(display,speaker,strref,{overHead=true})
+        end
     end
 
     local api={}
 
     function api:invalidate()
         lastArea,lastTick,lastFastMs=nil,nil,nil
+        lastAnnounceTick,lastAnnounceArea=nil,nil
         dirty,checkPending=true,true
         lastHostiles,lastCombat=nil,false
         if combatFile and type(combatFile.free)=='function' then
@@ -21772,7 +21861,8 @@ function M.new(g,options)
             return false
         end
 
-        local active=enabled and engineOn()
+        local extOwner=rawget(g,'_cebgArenaLockOwner')
+        local active=enabled and engineOn() and (extOwner==nil or extOwner==false or extOwner=='BGSE')
         local anyLocked=false
         for _,item in ipairs(items) do
             if getAreaVar(g,area,item.tag)~=0 then
@@ -21816,7 +21906,7 @@ function M.new(g,options)
                     counts.locked=counts.locked+1
                 end
             end
-            if newlyLocked>0 then announce(party[1]) end
+            if newlyLocked>0 then announce(party[1],key,tick) end
         end
         return false
     end

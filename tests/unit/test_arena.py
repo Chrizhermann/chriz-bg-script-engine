@@ -208,6 +208,7 @@ def test_arena_lock_unlock_duplicates_bit_preservation_and_callout(backend):
             enabled = true,
             locks = encounters.arenaLocks(),
             isEnabled = function() return engineOn end,
+            announceCooldown = 0,
         })
 
         -- Menu, reload, deferred-lists & GameState lifecycle listeners push BGSE_ARENA_TICK and run fastStep().
@@ -488,6 +489,112 @@ def test_runtime_install_destroy_and_reinstall_arena_listeners(backend):
 
         destroyCbs[1]()
         assert(freed == 4 and g._bgseArenaInitSeen == true)
+
+        return true
+        """,
+    )
+    assert result is True
+
+
+@pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
+def test_arena_type1_portals_cooldown_and_cbrarn_owner_yield(backend):
+    result = _run_lua(
+        backend,
+        """
+        local arena = require('adapters.eeex.arena')
+        local encounters = require('combat-intent.encounters')
+        local vars, flags, combatOn, gt = {}, { [1032] = 0, [2032] = 0 }, false, 100
+        local shouts = {}
+        local p1 = {
+            m_objectType = 0x41,
+            m_triggerType = 1,
+            m_scriptName = { get = function() return 'TRAN3019' end },
+            m_rBounding = { left = 5, top = 6 },
+            m_newEntryPoint = { _ptr = 1000 },
+        }
+        local p2 = {
+            m_objectType = 0x41,
+            m_triggerType = 1,
+            m_scriptName = { get = function() return 'UNRELATED_INFO' end },
+            m_rBounding = { left = 15, top = 16 },
+            m_newEntryPoint = { _ptr = 2000 },
+        }
+        local foe = {
+            m_typeAI = { m_EnemyAlly = 255 },
+            m_baseStats = { m_generalState = 0, m_hitPoints = 50 },
+        }
+        local area = {
+            m_resref = { get = function() return 'AR3020' end },
+            m_lVertSort = { 1, 2, 3 },
+            m_lVertSortBack = {},
+        }
+        local pc = { m_pArea = area, m_baseStats = { m_generalState = 0, m_hitPoints = 40 } }
+        local g = {
+            CGameObjectType = { TRIGGER = 0x41 },
+            BGSE_CALL_STRREFS = { arena_locked = 999 },
+            EEex_Area_GetVisible = function() return area end,
+            EEex_Utility_IterateCPtrList = function(list, fn)
+                for _, v in ipairs(list) do if fn(v) then break end end
+            end,
+            EEex_GameObject_Get = function(id)
+                if id == 1 then return p1 end
+                if id == 2 then return p2 end
+                return foe
+            end,
+            EEex_GameObject_IsSprite = function(o) return o == foe end,
+            EEex_Sprite_GetInPortrait = function(i) return i == 0 and pc or nil end,
+            EEex_Area_GetVariableInt = function(_, key) return vars[key] or 0 end,
+            EEex_Area_SetVariableInt = function(_, key, val) vars[key] = val end,
+            EEex_UDToPtr = function(ud) return ud._ptr end,
+            EEex_ReadU32 = function(addr) return flags[addr] end,
+            EEex_Write32 = function(addr, val) flags[addr] = val end,
+            EEex_Trigger_ParseConditionalString = function() return {} end,
+            EEex_Trigger_EvalScriptFileConditionalAsAIBase = function() return combatOn end,
+            EEex_Sprite_DisplayTextRef = function(_, ref) shouts[#shouts + 1] = ref end,
+            EEex_EngineGlobal_CBaldurChitin = { m_pObjectGame = { m_worldTime = { m_gameTime = gt } } },
+        }
+        local api = arena.new(g, { enabled = true, locks = encounters.arenaLocks(), hookDestroyed = false })
+
+        -- Combat locks type-1 portal TRAN3019, never touches unrelated info trigger.
+        combatOn = true
+        api:guardedStep()
+        assert(flags[1032] == 0x100 and flags[2032] == 0x0 and #shouts == 1)
+
+        -- Anti-spam cooldown: quick re-lock within 225 ticks does not spam announcement.
+        foe.m_baseStats.m_hitPoints = 0
+        gt = 110
+        g.EEex_EngineGlobal_CBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = gt
+        api:guardedStep()
+        assert(flags[1032] == 0x0)
+        foe.m_baseStats.m_hitPoints = 50
+        gt = 120
+        g.EEex_EngineGlobal_CBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = gt
+        api:guardedStep()
+        assert(flags[1032] == 0x100 and #shouts == 1)
+
+        -- After cooldown (>225 ticks), announcement can fire again.
+        foe.m_baseStats.m_hitPoints = 0
+        gt = 350
+        g.EEex_EngineGlobal_CBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = gt
+        api:guardedStep()
+        foe.m_baseStats.m_hitPoints = 50
+        gt = 360
+        g.EEex_EngineGlobal_CBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = gt
+        api:guardedStep()
+        assert(flags[1032] == 0x100 and #shouts == 2)
+
+        -- Single-owner yield when Component 372 (CBRARN) owns Rule #24.
+        g._cebgArenaLockOwner = 'CBRARN'
+        gt = 361
+        g.EEex_EngineGlobal_CBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = gt
+        api:guardedStep()
+        assert(flags[1032] == 0x0 and vars.BGSE_LK_TRAN3019_5_6_1 == 0)
+
+        -- Yielded BGSE does not re-lock while CBRARN remains owner.
+        gt = 362
+        g.EEex_EngineGlobal_CBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = gt
+        api:guardedStep()
+        assert(flags[1032] == 0x0)
 
         return true
         """,
