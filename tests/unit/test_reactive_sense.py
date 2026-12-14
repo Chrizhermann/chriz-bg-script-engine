@@ -557,6 +557,27 @@ def test_director_enriched_checkin_and_leader_call(backend):
         assert(dir:leaderCall({id = 1, area = 'AR0001'}, 'focus', nil, 2200) == nil)
         assert(dir:inspect().counts.leaderCalls == 2 and dir:inspect().leaderCalls == false)
 
+        -- Difficulty wiring: Insane (5) unlocks extended earshot (850px vs 600px on Easy) and
+        -- sharedImmunities (gated on effDiff >= 4) in d:plan(tick, id, difficulty()).
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel = 5
+        local farSub = g.add(sprite(3, 820, 0, 255, g.area, {
+            levels = {[7] = 'S1'},
+            stats = {[1] = 40, [38] = 10, [39] = 10, [34] = 4},
+        }))
+        g.ticks = 2300
+        dir:observe({id = 3}, 'fighter')
+        dir:observe({id = 1}, 'mage')
+        assert(dir:recordImmunity(1, 11, 'SPWI304', 2300) == true)
+        local insanePlan = dir:plan(3, 2300)
+        assert(insanePlan ~= nil and insanePlan.leaderActive == true and insanePlan.obeysLeader == true)
+        assert(insanePlan.sharedImmunities[11] and insanePlan.sharedImmunities[11].SPWI304 == true)
+
+        -- Dropping difficulty to Easy (1) shrinks warband earshot to 600px and clears sharedImmunities
+        g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel = 1
+        local easyPlan = dir:plan(3, 2301)
+        assert(easyPlan ~= nil and easyPlan.leaderActive == false)
+        assert(next(easyPlan.sharedImmunities) == nil)
+
         -- Restore monkeypatches
         coreMod.new = origCoreNew
         return true

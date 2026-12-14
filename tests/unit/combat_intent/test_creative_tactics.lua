@@ -254,9 +254,15 @@ do
         mind=mCore,rng=rngStub(200),
         frame={self={id=1,x=100,y=100,hp=30,maxHp=35,ac=8,state=0,skins=0,mirror=0},
             enemies={adjFoe},allies={}}}
-    -- Core (3): strictly OFF (blocked by redefend pause).
+    -- Core (3): strictly OFF (blocked by redefend pause), even if crisisChance=1 and tactics=1.
+    assert(defence.crisisReady(baseIn)==false)
     assert(defence.crisis(baseIn)==false)
     assert(#defence.options(baseIn)==0)
+    local mCoreFull=mind.withWit(mind.new(),{step='clever',difficulty=3})
+    mCoreFull.crisisChance=1;mCoreFull.tactics=1
+    local coreFullIn={tick=200,family='mage',lastDefence=190,interruptedAgo=2,
+        spells={row('TESTMIRS',mirror,2)},mind=mCoreFull,frame=baseIn.frame}
+    assert(defence.crisisReady(coreFullIn)==false and defence.crisis(coreFullIn)==false)
 
     -- Core (3) WITH orders.planB == true boss override: active!
     baseIn.orders={planB=true}
@@ -270,6 +276,13 @@ do
     -- Geometry-aware: adjacent melee attacker + fast in-place anchor (Mirror Image / Sanctuary) -> anchor wins!
     local pickAnchor=choice.decide(baseIn)
     assert(pickAnchor and pickAnchor.kind=='defence' and pickAnchor.crisisPlanB==true)
+
+    -- Slow protection (speed > 2) does NOT bypass redefend during Crisis Plan B.
+    local slowMirror=spell('TESTMIR4',2,{fx(159,{p1=4,duration=180,target=1})},{target=5,speed=4})
+    local slowIn={tick=200,family='mage',lastDefence=190,interruptedAgo=2,
+        spells={row('TESTMIR4',slowMirror,2)},mind=mMaster,frame=baseIn.frame}
+    local slowRej={}
+    assert(#defence.options(slowIn,slowRej)==0 and slowRej.redefend==1)
 
     -- 1x per fight cap: crisisUsed == true disables repeat Plan B.
     baseIn.crisisUsed=true
@@ -301,17 +314,22 @@ do
             enemies={charger,tankFoe},allies={mageAlly}}}
     -- By default (allyPeel=0), attacks closer wounded foe 22, does NOT peel!
     assert(choice.decide(peelIn).target==22)
-    -- With explicit orders.peel == true, peels charger 21 off allied mage!
+    -- With explicit orders.peel == true, peels charger 21 off allied mage; requires M.tactical!
     peelIn.orders={peel=true}
+    peelIn.tactical=false
+    assert(choice.decide(peelIn).target==22)
+    peelIn.tactical=nil
     assert(choice.decide(peelIn).target==21)
 
-    -- Wounded rally OFF by default; runs when orders.rally == true.
+    -- Wounded rally OFF by default even when tactical == true; runs when orders.rally == true.
     local clericAlly=ally(3,{x=400,y=100,hp=40,maxHp=40,ids={class=3}})
     local threatFoe=enemy(31,{x=130,y=100,hp=70,maxHp=70,ac=6,attack={apr=2,thac0=8,damage=12,ranged=false}})
-    local rallyIn={tick=400,family='fighter',mind=mDef,
+    local rallyIn={tick=400,family='fighter',mind=mDef,tactical=true,
         frame={self={id=1,x=120,y=100,hp=18,maxHp=60,ac=6,state=0,weapon=meleeWeapon()},
             enemies={threatFoe},allies={clericAlly}}}
+    assert(choice.rally(rallyIn)==nil)
     assert(choice.decide(rallyIn).kind=='weapon')
+    rallyIn.tactical=nil
     rallyIn.orders={rally=true}
     assert(choice.decide(rallyIn).kind=='rally')
 

@@ -17391,11 +17391,14 @@ function M.new(g,options)
     end
     local function director(area)
         local d=directors[area]
+        local diff=difficulty()
         if not d then
             d=core.new({area=area,families=options.families,groupRadius=options.groupRadius,
-                alertTicks=options.alertTicks,decoySense=decoySenseOn,
+                alertTicks=options.alertTicks,decoySense=decoySenseOn,difficulty=diff,
                 sink=function(row) if sink then sink(row) end end})
             directors[area]=d
+        elseif type(d.setDifficulty)=='function' then
+            d:setDifficulty(diff)
         end
         return d
     end
@@ -17453,9 +17456,10 @@ function M.new(g,options)
         local silenced=targeting.has(frame.self.state,M.silenced)
         local disabled=targeting.disabled(frame.self) or targeting.charmed(frame.self)
         local target=type(frame.self.actee)=='number' and frame.self.actee>=0 and frame.self.actee or nil
+        local diff=difficulty()
         local info={id=id,family=family,x=frame.self.x,y=frame.self.y,race=race,general=general,
             class=class,resref=resref,orders=ord,wit=wit,witScore=witScore,
-            silenced=silenced,disabled=disabled,target=target}
+            silenced=silenced,disabled=disabled,target=target,difficulty=diff}
         memberInfo[id]=info
         return info
     end
@@ -17670,10 +17674,12 @@ function M.new(g,options)
         return n
     end
     local function planOf(d,id,tick)
-        local plan=d:plan(tick,id)
+        local diff=difficulty()
+        if type(d.setDifficulty)=='function' then d:setDifficulty(diff) end
+        local plan=d:plan(tick,id,diff)
         local keys={}
         for key in pairs(plan.inPlay) do keys[#keys+1]=key end
-        if settle(d,keys,tick)>0 then plan=d:plan(tick,id) end
+        if settle(d,keys,tick)>0 then plan=d:plan(tick,id,diff) end
         return plan
     end
     local function cluesOf(d,id,tick)
@@ -17714,6 +17720,15 @@ function M.new(g,options)
         if ok then return n end
         failed('curse',n)
         return 0
+    end
+    function adapter:recordImmunity(id,enemyId,spellResref,tick)
+        local area=memberArea[id]
+        local d=area and directors[area]
+        if not d or type(d.recordImmunity)~='function' then return false end
+        local ok,res=pcall(d.recordImmunity,d,id,enemyId,spellResref,tick)
+        if ok then return res end
+        failed('recordImmunity',res)
+        return false
     end
     function adapter:release(id,tick)
         local area=memberArea[id]
