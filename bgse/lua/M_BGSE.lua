@@ -23720,5 +23720,5 @@ function M.install(g,options)
 end
 return M
 end
-local ok,err=pcall(require('adapters.eeex.runtime').install,_G,{version="0.1.0-dev"})
+local ok,err=pcall(require('adapters.eeex.runtime').install,_G,{version="0.1.0"})
 if not ok then print('[BGSE] runtime not installed: '..tostring(err)) end

@@ -26,11 +26,19 @@ live group-level decision layer on top of SCS without throwing away what already
 - **Encounter Flow & Safe Travel:** Supports difficulty-scaled openers, talk-on-sight
   preparation, and lower-script duty forwarding while leaving scripted area transitions and travel
   triggers with the game's scripts. Always fails soft back to SCS if declined or toggled off.
-- **Sensible Ambushes & Fog-of-War Respawns:** Places random travel ambushes onto walkable
-  Fog-of-War flanking positions and realistic dialogue/planar offsets (`[BGSE] Ambushes=1`),
-  moves melee rest-interruption spawns onto a fair camp perimeter, and paces Fog-of-War respawn
-  points by party distance and area tier (`[BGSE] Respawns=1`) without capping total waves.
-  Enabled by default whenever Combat Intent is active.
+- **Off-Screen Fog-of-War Survival AI (`[BGSE] FirstContact=1`):** Wakes unengaged enemy
+  groups immediately onto fast initial reaction timing when struck or grazed by incoming
+  off-screen projectiles, area clouds, webs, or unseen damage, triggering emergency defensive
+  wards/potions, stepping out of hazards, and advancing or holding cover by creature wit
+  without artificial cast-range blocks.
+- **Sensible Ambushes, Fog-of-War Respawns & Anti-Farming (`[BGSE] Ambushes=1`,
+  `Respawns=1`, `AntiFarming=1`):** Places random travel ambushes onto walkable
+  Fog-of-War flanking positions and realistic dialogue/planar offsets, moves melee
+  rest-interruption spawns onto a fair camp perimeter, paces Fog-of-War respawn points by party
+  distance, enforces once-only petrification XP (preserving first-time XP while zeroing repeat
+  *Stone to Flesh* loops), and removes XP, gold, and drops starting on the 6th rest-interruption
+  ambush per area while keeping full combat strength. Enabled by default whenever Combat Intent is
+  active.
 
 ### Naming
 
@@ -41,18 +49,19 @@ to prevent confusion with existing Infinity Engine mods.
 
 ## Part 2 — Development Status, Architecture & License
 
-### Current Status (Nov 2026 — Active Lab Development, Pre-Release)
+### Current Status (Dec 2026 — v0.1.0 Experimental Playtest Release)
 
-No public release has shipped yet. Current verified work on `main` runs in disposable EET
-`2.7.3.0` + EEex + SCS + Chriz BG Magic labs and the **Playground**:
+Initial standalone experimental release **`v0.1.0`** for EET / BG2:EE `2.7.3.0` + EEex `v1.3.1` on
+top of SCS (extract into your game directory and run `setup-bgse.exe`):
 
 - **Kernel & BCS→Lua Bridge (`bgse/setup-bgse.tp2`, `kernel/`, `adapters/eeex/`):**
   - Component `0` hooks SCS combat scripts (mage, priest, general-AI, monster, ambushes, calls for
     help, talk-on-sight, idle gates), adds the engine's `own` hook on non-SCS fight scripts,
     relocates random travel ambush blocks onto verified walkable Fog-of-War positions
-    (`bgse/lib/ambush.tpa`), governs in-place rest perimeters and Fog-of-War respawn points by
-    default (`[BGSE] Ambushes=1`, `[BGSE] Respawns=1`), and forwards lower-script duties
-    (`adapters/eeex/lower.lua`) for enemy celestials and shouting creatures.
+    (`bgse/lib/ambush.tpa`), enables off-screen first-contact survival (`[BGSE] FirstContact=1`),
+    governs in-place rest perimeters, Fog-of-War respawn points, and anti-farming rules by
+    default (`[BGSE] Ambushes=1`, `[BGSE] Respawns=1`, `[BGSE] AntiFarming=1`), and forwards
+    lower-script duties (`adapters/eeex/lower.lua`) for enemy celestials and shouting creatures.
   - Component `10` (`bgse-recorder`) provides an independent playtest recorder (`M_BGSERC.lua`).
 - **Combat Intent & Spell Integration (`combat-intent/`):**
   - Group director, shared perception and observer-bound beliefs, reservation leases, spatial and

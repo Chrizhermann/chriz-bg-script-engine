@@ -1,6 +1,6 @@
 BACKUP ~bgse/backup~
 AUTHOR ~Christopher (Chris)~
-VERSION ~0.1.0-dev~
+VERSION ~0.1.0~
 
 // Chriz BG Script Engine builds on Sword Coast Stratagems by David Wallace (DavidW) and on
 // Spell Revisions by Demivrgvs and the Gibberlings Three. It reads the scripts SCS generated
