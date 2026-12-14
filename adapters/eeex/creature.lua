@@ -13,12 +13,29 @@ M.buttons={2,4}
 M.slots=39
 -- LEVEL, LEVEL2 and LEVEL3 in STATS.IDS.
 M.levelStats={34,68,69}
+-- STATE_SILENCED in the active state. Silence stops spells and innate abilities alike (IESDP opcode
+-- 38), except: a file flagged castable when silenced (0x02000000; 553 innates, 8 wizard and 11 priest
+-- spells of an EET install), abilities that all target the caster with type 7 (IESDP: they ignore
+-- Silence), and the two spells the engine allows by name.
+M.SILENCED=0x1000
+M.CASTABLE_SILENCED=0x02000000
+M.SILENCE_EXEMPT={SPWI219=true,SPIN649=true}
+local function castableSilenced(resref,spell)
+    if M.SILENCE_EXEMPT[resref] then return true end
+    if type(spell)~='table' then return false end
+    if math.floor((tonumber(spell.flags) or 0)/M.CASTABLE_SILENCED)%2==1 then return true end
+    local abilities=spell.abilities
+    if type(abilities)~='table' or #abilities==0 then return false end
+    for _,a in ipairs(abilities) do if type(a)~='table' or a.target~=7 then return false end end
+    return true
+end
 
 local function clean(value)
     return (value:match('^[^%z]*'):gsub('[a-z]',function(c) return string.char(c:byte()-32) end))
 end
 
--- Spells the engine would let the creature cast now (a silenced caster's buttons are disabled).
+-- Spells the engine offers on the creature's buttons now. A silenced caster's buttons stay enabled
+-- (ACT-02: the flag stayed false while silence held); read() takes silence from the active state.
 local function usable(g,sprite)
     local found={}
     for _,kind in ipairs(M.buttons) do
@@ -85,10 +102,19 @@ local function read(g,sprite,resources)
         level=level,spells=memorized(g,sprite),items=items(g,equipment),
         selectedWeapon=equipment.m_selectedWeapon,selectedAbility=equipment.m_selectedWeaponAbility}
     local found=usable(g,sprite)
+    -- A silenced caster's spell starts and ends at once, spending nothing and doing nothing (ACT-02),
+    -- unless it may be cast when silenced (castableSilenced).
+    local silenced=false
+    if type(g.EEex_Sprite_GetState)=='function' then
+        local ok,state=pcall(g.EEex_Sprite_GetState,sprite)
+        silenced=ok and type(state)=='number' and math.floor(state/M.SILENCED)%2==1
+    end
     for _,row in ipairs(snapshot.spells) do
         row.usable=found[row.resref]==true
+        local spell=resources and resources.get('SPL',row.resref)
+        if silenced and row.usable then row.usable=castableSilenced(row.resref,spell) end
         -- The engine's level check reads the spell file, so ask only for spells the game has.
-        if resources and resources.get('SPL',row.resref) then
+        if spell then
             local ok,value=pcall(g.EEex_Sprite_GetCasterLevelForSpell,sprite,row.resref,false)
             if ok and type(value)=='number' then row.casterLevel=value end
         end

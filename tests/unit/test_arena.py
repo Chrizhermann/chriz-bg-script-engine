@@ -493,3 +493,43 @@ def test_runtime_install_destroy_and_reinstall_arena_listeners(backend):
         """,
     )
     assert result is True
+
+
+@pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
+def test_runtime_names_parts_that_did_not_start(backend):
+    """A part that raises while it starts is left out, as before, but named with its error in inspect() and
+    once in the log; the parts that started and the gate still work."""
+    _run_lua(
+        backend,
+        """
+        local ui = require('adapters.eeex.ui')
+        local runtime = require('adapters.eeex.runtime')
+        local make = ui.new
+        ui.new = function() error('broken menu file') end
+        local said = {}
+        local g = {
+            Infinity_GetINIValue = function(_, _, fallback) return fallback end,
+            Infinity_SetINIValue = function() end,
+            BGSE_HOOKED = {},
+            print = function(line) said[#said + 1] = line end,
+        }
+        local ok, root = pcall(runtime.install, g, {director = false, choice = false})
+        ui.new = make
+        assert(ok, root)
+        local state = root.inspect()
+        assert(state.ui == nil and state.arena ~= nil and state.respawn ~= nil)
+        assert(state.startupErrors.ui:find('broken menu file', 1, true), state.startupErrors.ui)
+        assert(state.startupErrors.arena == nil and state.startupErrors.respawn == nil)
+        assert(#said == 1 and said[1]:find('^%[BGSE%] ui did not start: '), said[1])
+        state.startupErrors.ui = nil
+        assert(root.inspect().startupErrors.ui ~= nil)
+
+        local clean = runtime.install({
+            Infinity_GetINIValue = function(_, _, fallback) return fallback end,
+            Infinity_SetINIValue = function() end,
+            BGSE_HOOKED = {},
+            print = function(line) error('nothing to say: ' .. line) end,
+        }, {director = false, choice = false})
+        assert(next(clean.inspect().startupErrors) == nil)
+        """,
+    )

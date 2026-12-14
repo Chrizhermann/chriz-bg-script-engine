@@ -263,7 +263,8 @@ INCLUDE ~bgse/encounters.tpa~
 LAF bgse_install_ambushes RET bgse_ambush_scripts bgse_ambush_blocks END
 // The engine's own hook (2026-11-10: the engine takes over every creature, also one without an SCS script, such
 // as BG1's gnolls, xvarts, ankhegs and wyverns). A script gets one hook block at its top when a creature carries
-// it (a creature file's five slots, an area actor's six, the five of a creature stored in an area), it holds an
+// it (a creature file's five slots, an area actor's six, the five of a creature stored in an area, or a script,
+// dialogue or effect that gives it to a creature while the game plays), it holds an
 // attack or a cast (bgse/lib/hook.tpa: bgse_fight_pattern) and it does not ask the engine yet. There the engine
 // is asked first in every pass, as the family the creature's class gives it ('auto'); the script's own blocks
 // stay as they are, and what they do besides fighting keeps running (kernel/hook.lua, adapters/eeex/lower.lua).
@@ -288,6 +289,27 @@ ACTION_IF (STRING_LENGTH ~%bgse_fight%~ > 0) BEGIN
           TO_UPPER script
           PATCH_IF (STRING_LENGTH ~%script%~ > 0) BEGIN
             SET $bgse_carried(~%script%~) = 1
+          END
+        END
+        // An effect the creature starts with that sets its script (opcode 82, the script its resource).
+        READ_BYTE 0x33 effect_version
+        READ_LONG 0x2c4 effects
+        READ_LONG 0x2c8 effect_count
+        SET effect_size = (effect_version = 1) ? 0x108 : 0x30
+        FOR (i = 0; i < effect_count; i += 1) BEGIN
+          SET effect = effects + i * effect_size
+          PATCH_IF (effect >= 0x2d4) AND (effect + effect_size <= BUFFER_LENGTH) BEGIN
+            PATCH_IF (effect_version = 1) BEGIN
+              READ_LONG (effect + 0x8) opcode
+              READ_ASCII (effect + 0x28) script (8) NULL
+            END ELSE BEGIN
+              READ_SHORT effect opcode
+              READ_ASCII (effect + 0x14) script (8) NULL
+            END
+            TO_UPPER script
+            PATCH_IF (opcode = 82) AND (STRING_LENGTH ~%script%~ > 0) BEGIN
+              SET $bgse_carried(~%script%~) = 1
+            END
           END
         END
       END
@@ -325,6 +347,82 @@ ACTION_IF (STRING_LENGTH ~%bgse_fight%~ > 0) BEGIN
             END
           END
         END
+      END
+    END
+  BUT_ONLY_IF_IT_CHANGES
+  // A script the game gives a creature while it plays, which no slot names before: Irenicus's and Bodhi's
+  // forms, a joinable NPC's script when he turns on the party, SoD's crowds (52 fight scripts in an EET with
+  // SCS, 2026-12-06). ChangeAIScript in a script (compiled as its ACTION.IDS number, 60, the script its first
+  // string, after the three objects; ActionOverride compiles to the same), or in a dialogue's action text, and
+  // the effect that sets a script (opcode 82, the script its resource) in a spell, an item, an effect file or
+  // a creature's own effects, such as Mislead's and Project Image's copies. Read only: every match is put back
+  // as it was.
+  OUTER_SET bgse_change_ai = IDS_OF_SYMBOL (~ACTION~ ~ChangeAIScript~)
+  COPY_EXISTING_REGEXP GLOB ~^.+\.bcs$~ ~override~
+    PATCH_IF (bgse_change_ai >= 0) AND (INDEX_BUFFER (CASE_SENSITIVE ~AC[%MNL%%LNL%]+%bgse_change_ai%OB~) >= 0) BEGIN
+      REPLACE_EVALUATE CASE_SENSITIVE ~AC[%MNL%%LNL%]+%bgse_change_ai%OB[^"]*"[^"]*"[^"]*"[^"]*"[^"]*"[^"]*"[^"]*"\([^"]*\)"~ BEGIN
+        TEXT_SPRINT script ~%MATCH1%~
+        TO_UPPER script
+        PATCH_IF (STRING_LENGTH ~%script%~ > 0) BEGIN
+          SET $bgse_carried(~%script%~) = 1
+        END
+      END ~%MATCH0%~
+    END
+  BUT_ONLY_IF_IT_CHANGES
+  COPY_EXISTING_REGEXP GLOB ~^.+\.dlg$~ ~override~
+    PATCH_IF (INDEX_BUFFER (CASE_INSENSITIVE EXACT_MATCH ~ChangeAIScript~) >= 0) BEGIN
+      REPLACE_EVALUATE CASE_INSENSITIVE ~ChangeAIScript[ %TAB%%MNL%%LNL%]*([ %TAB%%MNL%%LNL%]*"\([^"]*\)"~ BEGIN
+        TEXT_SPRINT script ~%MATCH1%~
+        TO_UPPER script
+        PATCH_IF (STRING_LENGTH ~%script%~ > 0) BEGIN
+          SET $bgse_carried(~%script%~) = 1
+        END
+      END ~%MATCH0%~
+    END
+  BUT_ONLY_IF_IT_CHANGES
+  COPY_EXISTING_REGEXP GLOB ~^.+\.\(spl\|itm\)$~ ~override~
+    PATCH_IF (BUFFER_LENGTH >= 0x72) BEGIN
+      READ_ASCII 0 signature (8)
+      PATCH_IF (~%signature%~ STRING_EQUAL ~SPL V1  ~) OR (~%signature%~ STRING_EQUAL ~ITM V1  ~) BEGIN
+        SET header_size = (~%signature%~ STRING_EQUAL ~SPL V1  ~) ? 0x28 : 0x38
+        READ_LONG 0x64 headers
+        READ_SHORT 0x68 header_count
+        READ_LONG 0x6a effects
+        READ_SHORT 0x6e first
+        READ_SHORT 0x70 count
+        SET total = first + count
+        FOR (h = 0; h < header_count; h += 1) BEGIN
+          SET header = headers + h * header_size
+          PATCH_IF (header >= 0x72) AND (header + header_size <= BUFFER_LENGTH) BEGIN
+            READ_SHORT (header + 0x1e) count
+            READ_SHORT (header + 0x20) first
+            PATCH_IF (first + count > total) BEGIN
+              SET total = first + count
+            END
+          END
+        END
+        FOR (i = 0; i < total; i += 1) BEGIN
+          SET effect = effects + i * 0x30
+          PATCH_IF (effect >= 0x72) AND (effect + 0x30 <= BUFFER_LENGTH) BEGIN
+            READ_SHORT effect opcode
+            READ_ASCII (effect + 0x14) script (8) NULL
+            TO_UPPER script
+            PATCH_IF (opcode = 82) AND (STRING_LENGTH ~%script%~ > 0) BEGIN
+              SET $bgse_carried(~%script%~) = 1
+            END
+          END
+        END
+      END
+    END
+  BUT_ONLY_IF_IT_CHANGES
+  COPY_EXISTING_REGEXP GLOB ~^.+\.eff$~ ~override~
+    PATCH_IF (BUFFER_LENGTH >= 0x38) BEGIN
+      READ_ASCII 0 signature (8)
+      READ_LONG 0x10 opcode
+      READ_ASCII 0x30 script (8) NULL
+      TO_UPPER script
+      PATCH_IF (~%signature%~ STRING_EQUAL ~EFF V2.0~) AND (opcode = 82) AND (STRING_LENGTH ~%script%~ > 0) BEGIN
+        SET $bgse_carried(~%script%~) = 1
       END
     END
   BUT_ONLY_IF_IT_CHANGES

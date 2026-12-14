@@ -45,6 +45,9 @@ assert(targeting.disabled({state=0x20}) and targeting.disabled({state=0,held=1})
 assert(targeting.charmed({state=0x2000}) and not targeting.disabled({state=0x2000}) and targeting.disabled({state=0x2001}))
 assert(not targeting.alive({state=0x800}) and not targeting.alive({state=0,hp=0}) and targeting.alive({state=0,hp=3}))
 assert(targeting.casting({action=31}) and targeting.casting({action=191}) and not targeting.casting({action=3}))
+-- Every cast action of ACTION.IDS counts, also the ones SCS and EEex queue: ReallyForceSpellDead,
+-- ForceSpellRange, ForceSpellPointRange and EEex's SpellObjectOffset forms (audit, 2026-12-06).
+for _,id in ipairs({240,318,319,476,477,478,479}) do assert(targeting.casting({action=id})) end
 assert(targeting.health({hp=5,maxHp=20})==0.25 and targeting.health({hp=5})==1)
 assert(targeting.distance({x=0,y=0},{x=30,y=30})==50 and targeting.distance({x=0},{x=1,y=1})==math.huge)
 -- Who a caster sees: itself always, others unless invisible (or improved invisible), an invisible

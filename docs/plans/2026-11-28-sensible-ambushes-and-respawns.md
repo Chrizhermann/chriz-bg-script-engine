@@ -39,6 +39,8 @@ Implemented in `combat-intent/respawn.lua` and `adapters/eeex/respawn.lua` (driv
   - `dungeon` (`9000` ticks = 2 in-game hours): remaining indoor areas.
   - `wilderness` (`54000` ticks = 12 in-game hours): outdoor areas (`OUTDOOR` flag `0x1`).
 - Persists next allowed tick in native area variables `BGSE_SP_<x>_<y>_<ord>` so governance survives save/load; disabling `[BGSE] Respawns=0` or `[BGSE] Enabled=0` promptly releases held points.
+- A hold's original `wMethod` is kept in `BGSE_SM_<x>_<y>_<ord>` (value + 1, `0` = not held), so a hold made before a reload or before the party left the area is still undone to the point's own bits, never leaving bits `0x1`/`0x4` in the save (audit, 2026-12-06). Only the engine's own holds are undone: a point the game itself set waiting keeps its countdown.
+- One-time points (`wMethod` bit `0x2`, 132 of 644 points in an EET install, e.g. nine in Irenicus's dungeon `AR0602`) are never held: they have no respawns to pace, and a hold made them look spent, so the game's single designed wave could be lost. A hold an earlier version put on one is undone.
 
 ---
 

@@ -51,7 +51,10 @@ local function named(s,name) return type(name)=='string' and name~='' and s==nam
 local function merged(custom)
     if type(custom)~='table' then return M.CONFIG end
     local out={}
-    for k,v in pairs(M.CONFIG) do out[k]=custom[k]~=nil and custom[k] or v end
+    -- A custom false (freeRestBuffs=false) switches a default off: no and/or here.
+    for k,v in pairs(M.CONFIG) do
+        if custom[k]~=nil then out[k]=custom[k] else out[k]=v end
+    end
     return out
 end
 

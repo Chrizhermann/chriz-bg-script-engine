@@ -275,4 +275,33 @@ do
 end
 groups=groups+1
 
+-- 6. The ward is ranked by the protection kinds combat-intent/spells.lua gives (audit, 2026-12-06):
+-- Spell Deflection (201, 'deflect') and Globe of Invulnerability (102, 'immune' by levels) rank
+-- above Mirror Image, and a change of the caster's own shape (135, 'shapechange') or into another
+-- creature (151 on the caster, 'transform') never goes into a package.
+do
+    local deflect=spl('TESTDEFL',5,5,1,{fx(201,{p1=10,p2=7,duration=120})})
+    local globe=spl('TESTGLOV',6,5,1,{fx(102,{p1=4,duration=120})})
+    local shape=spl('TESTSHAP',6,5,1,{fx(135,{p2=0,res='MORDY01',duration=120})})
+    local morph=spl('TESTMORF',6,5,1,{fx(151,{p2=0,res='MORDY01',duration=120})})
+
+    local deflected=contingency.build({level=18,difficulty=3,lookup=lookup,
+        spells={row('SPWI212',rMirror,1,'mage',18),row('TESTDEFL',deflect,1,'mage',18)}})
+    assert(deflected.contingency and deflected.contingency.spells[1].resref=='TESTDEFL')
+
+    local globed=contingency.build({level=18,difficulty=3,lookup=lookup,
+        spells={row('SPWI212',rMirror,1,'mage',18),row('TESTGLOV',globe,1,'mage',18)}})
+    assert(globed.contingency and globed.contingency.spells[1].resref=='TESTGLOV')
+
+    local shaped=contingency.build({level=18,difficulty=3,lookup=lookup,spells={row('TESTSHAP',shape,1,'mage',18)}})
+    assert(shaped.contingency==nil)
+
+    local morphed=contingency.build({level=18,difficulty=3,lookup=lookup,
+        spells={row('SPWI212',rMirror,1,'mage',18),row('TESTMORF',morph,1,'mage',18)}})
+    for _,pkg in ipairs({morphed.contingency,morphed.chain}) do
+        for _,sub in ipairs(pkg and pkg.spells or {}) do assert(sub.resref~='TESTMORF') end
+    end
+end
+groups=groups+1
+
 return groups

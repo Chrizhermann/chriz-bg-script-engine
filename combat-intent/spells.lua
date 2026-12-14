@@ -627,7 +627,8 @@ H[101]=function(c,e,who,p) blocks(c,e,who,p,'immune','opcodes',e.p2) end
 H[102]=function(c,e,who,p) blocks(c,e,who,p,'immune','levels',e.p1) end
 H[197]=function(c,e,who,p) blocks(c,e,who,p,'bounce','projectiles',e.p2) end
 H[198]=function(c,e,who,p) blocks(c,e,who,p,'bounce','opcodes',e.p2) end
-H[199]=function(c,e,who,p) blocks(c,e,who,p,'bounce','levels',e.p2) end
+-- 199 names its power level in parameter 1, 200, 201 and 259 in parameter 2 (IESDP).
+H[199]=function(c,e,who,p) blocks(c,e,who,p,'bounce','levels',e.p1) end
 H[200]=function(c,e,who,p) blocks(c,e,who,p,'bounce','levels',e.p2,e.p1) end
 H[201]=function(c,e,who,p) blocks(c,e,who,p,'deflect','levels',e.p2,e.p1) end
 H[259]=function(c,e,who,p) blocks(c,e,who,p,'trap','levels',e.p2,e.p1) end

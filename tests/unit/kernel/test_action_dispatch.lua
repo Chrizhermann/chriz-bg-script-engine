@@ -89,4 +89,36 @@ local admission={SPWI114={target='self',geometryId='test/shield'}}
 local a,id,f,count=setup(admission)
 admission.SPWI114=nil;f.decision.expectedResource='SPWI114';a:setEnabled(true)
 assert(a:dispatch(id,{}).state=='accepted');assert(count()==2)
+-- One creature's changed candidate ends its own lease only: another creature's action in flight under the same
+-- adapter keeps its attempt, and its start and completion are still matched.
+do
+    local now,reads,changed=0,{},{}
+    local ids={{adapterId='B-/combat/lab-mage',key='mage/one',resource='B-XPMAG0.CRE'},
+        {adapterId='B-/combat/lab-mage',key='mage/two',resource='B-XPMAG1.CRE'}}
+    local candidates={}
+    for i,who in ipairs(ids) do
+        candidates[i]={key=who.key,resource=who.resource,area='BG2602.ARE',epoch='test/epoch'}
+    end
+    local two=boundary.new({clock={now=function() return now end},leaseTicks=3,attemptTicks=20,maxProposalAgeTicks=2,
+        read=function(who)
+            reads[who.key]=(reads[who.key] or 0)+1
+            return {decision={input={frame={observerKey=who.key}},
+                    illegal=(changed[who.key] and reads[who.key]%2==0) or nil},
+                ownership={player=false,hardMode=false,world=false,encounter=false,forced=false,dialogue=false,
+                    cutscene=false,staging=false,imageOwner=false,alive=true,active=true,hostile=true,actionIdle=true,
+                    auraReady=true,capable=true,eligible=true},
+                context={epoch='test/epoch',session=1,area='BG2602.ARE',allegiance=255,adapterVersion='1.0.0',
+                    candidates=copy(candidates)}}
+        end,
+        submit=function() return true end})
+    two:setEnabled(true)
+    local b=assert(two:dispatch(ids[2],{}));assert(b.state=='accepted')
+    changed[ids[1].key]=true
+    local none,why=two:dispatch(ids[1],{});assert(none==nil and why=='no-current-choice')
+    assert(two:inspect().pending==1)
+    assert(two:observe(b.attemptId,{kind='started'}).state=='started')
+    assert(two:observe(b.attemptId,{kind='completed',proof='independent-postcondition'}).state=='completed')
+    changed[ids[1].key]=nil
+    assert(two:dispatch(ids[1],{}).state=='accepted')
+end
 return 5

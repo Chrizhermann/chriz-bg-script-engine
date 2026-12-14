@@ -21,11 +21,18 @@ FIXTURES = ROOT / 'tests/fixtures/hook'
 HOOKED = {'B-HKMAG': ('mage', 7), 'B-HKPRI': ('priest', 2), 'B-HKRNG': ('fighter', 0),
           'B-HKMON': ('monster', 9), 'B-HKTHF': ('fighter', 3), 'B-HKFEN': ('monster', 0), 'B-HKPRP': ('mage', 0),
           'B-HKEXT': ('monster', 6), 'B-HKGAT': ('priest', 0)}
-UNTOUCHED = ('B-HKNOA', 'B-HKOLD', 'B-HKCST', 'B-HKNON', 'B-HKVAN', 'B-HKTLX', 'B-HKPLT')
+UNTOUCHED = ('B-HKNOA', 'B-HKOLD', 'B-HKCST', 'B-HKNON', 'B-HKVAN', 'B-HKTLX', 'B-HKPLT', 'B-HKSWP')
 # Scripts that are not SCS's and that a creature carries: a fight script in a creature file's slot (with a talk
 # script that does not fight, B-HKPLT), one only an area's actor names and one only a creature stored in the area
-# names. They get the engine's own hook. The fight scripts nobody carries (B-HKNON and others above) do not.
-OWN = ('B-HKGEN', 'B-HKACT', 'B-HKEMB')
+# names. And the fight scripts the game gives a creature while it plays: one a script's ChangeAIScript names (in an
+# ActionOverride, in B-HKSWP, which does not fight and names the talk script B-HKPLT too), one a dialogue's
+# ChangeAIScript names, and ones the effect that sets a script (opcode 82) names in a spell, an effect file and a
+# creature's own effects (RUNTIME). They get the engine's own hook. The fight scripts nobody carries (B-HKNON and
+# others above) do not.
+RUNTIME = ('B-HKCHG', 'B-HKDLG', 'B-HKSPL', 'B-HKEFF', 'B-HKCRE')
+OWN = ('B-HKGEN', 'B-HKACT', 'B-HKEMB') + RUNTIME
+# The files that give those scripts while the game plays: the dialogue, the spell, the effect file and the creature.
+RUNTIME_FILES = ('b-hksay.dlg', 'b-hkmis.spl', 'b-hkimg.eff', 'b-hksim.cre')
 OWN_CREATURE = ('B-HKGNL', ['B-HKPLT', '', 'B-HKGEN', '', ''])
 OWN_AREA = ('B-HKARE', ['', '', 'B-HKACT', '', '', ''], ['', 'B-HKEMB', '', '', ''])
 # The fake game's spells that move their caster: the monster's chase and jump spells, and a
@@ -167,6 +174,8 @@ ACTION = """IDS V1.0
 48 CreateCreature(S:NewObject*,P:Location*,I:Face*Dir)
 49 FaceObject(O:Object*)
 50 StartDialogNoSetInterrupt(O:Object*)
+51 ChangeAIScript(S:ScriptFile*,I:Level*)
+52 ActionOverride(O:Actor*,A:Action*)
 """
 IDS = {
     'OBJECT': ('IDS V1.0\n0 Nothing\n1 Myself\n12 NearestEnemyOf\n18 LastSeenBy\n20 LastHeardBy\n21 Player1\n22 Player2\n'
@@ -286,6 +295,50 @@ def _are(actor_scripts, stored_scripts) -> bytes:
     return bytes(head) + bytes(actor) + stored
 
 
+def _dlg(actions) -> bytes:
+    """A dialogue with one state whose one reply runs each of these action texts in turn and ends it."""
+    transitions = len(actions)
+    head = bytearray(0x34)
+    head[:8] = b'DLG V1.0'
+    state_at = len(head)
+    transition_at = state_at + 0x10
+    action_at = transition_at + 0x20 * transitions
+    text_at = action_at + 8 * len(actions)
+    struct.pack_into('<IIIIIIIIIII', head, 0x08, 1, state_at, transitions, transition_at, 0, 0, 0, 0,
+                     action_at, len(actions), 0)
+    state = struct.pack('<IIIi', 0, 0, transitions, -1)
+    replies = b''.join(struct.pack('<IIIII8sI', 0x4 | 0x8, 0, 0, 0, i, b'', 0) for i in range(len(actions)))
+    texts = [a.encode('ascii') for a in actions]
+    table, at = bytearray(), text_at
+    for text in texts:
+        table += struct.pack('<II', at, len(text))
+        at += len(text)
+    return bytes(head) + state + replies + bytes(table) + b''.join(texts)
+
+
+def _eff(opcode: int, resource: str) -> bytes:
+    """An effect file (EFF V2.0) with this opcode and resource."""
+    data = bytearray(0x110)
+    data[:16] = b'EFF V2.0EFF V2.0'
+    struct.pack_into('<I', data, 0x10, opcode)
+    data[0x30:0x38] = resource.encode('ascii').ljust(8, b'\0')
+    return bytes(data)
+
+
+def _with_effect(creature: bytes, opcode: int, resource: str) -> bytes:
+    """The creature with two effects of its own (version 2, 0x108 bytes each, as the EE games keep them)
+    after its other parts: an armour bonus first, then one of this opcode and resource, so that the
+    installer must step from effect to effect by the version 2 size."""
+    data = bytearray(creature)
+    first = bytearray(0x108)
+    effect = bytearray(0x108)
+    struct.pack_into('<I', effect, 0x08, opcode)
+    effect[0x28:0x30] = resource.encode('ascii').ljust(8, b'\0')
+    data[0x33] = 1
+    struct.pack_into('<II', data, 0x2C4, len(data), 2)
+    return bytes(data + first + effect)
+
+
 def _spells(data: bytes, table: int):
     """(resref, two words) of a creature's known (0x2A0) or memorized (0x2B0) spells."""
     offset, count = struct.unpack_from('<II', data, table)
@@ -354,6 +407,14 @@ def _fake_game(root: Path, eeex: bool = True, lua_trigger: bool = True, fiend_te
         (root / f'override/{name}.CRE').write_bytes(_cre(scripts, memorized, cls, levels, name=script_name))
     (root / f'override/{OWN_CREATURE[0]}.CRE').write_bytes(_cre(OWN_CREATURE[1], []))
     (root / f'override/{OWN_AREA[0]}.ARE').write_bytes(_are(OWN_AREA[1], OWN_AREA[2]))
+    # The game gives creatures fight scripts while it plays: a dialogue's reply (with the spacing and case a
+    # hand-written one has, beside an action that names no script), a spell's and an effect file's effect that
+    # sets a creature's script (opcode 82), and a creature's own such effect.
+    (root / 'override/B-HKSAY.DLG').write_bytes(_dlg(['SetGlobal("B-HKSWAP","GLOBAL",1)',
+                                                     'ChangeAIScript( "b-hkdlg" ,0)']))
+    (root / 'override/B-HKMIS.SPL').write_bytes(_spl(1, opcode=17, target=1, extra=[(82, 2, 0, 1, 0, 'B-HKSPL')]))
+    (root / 'override/B-HKIMG.EFF').write_bytes(_eff(82, 'B-HKEFF'))
+    (root / 'override/B-HKSIM.CRE').write_bytes(_with_effect(_cre(['', '', '', '', ''], []), 82, 'B-HKCRE'))
     for name, text in TABLES.items():
         (root / f'override/{name}.2DA').write_text(text, encoding='ascii')
     (root / 'fixture').mkdir()
@@ -489,7 +550,7 @@ def test_installer_matches_reference_and_is_reversible(tmp_path: Path) -> None:
 
     output = _install(tmp_path, '--force-install-list', '0')
     assert 'SUCCESSFULLY INSTALLED' in output, output
-    assert "BGSE own: 3 fight scripts that are not SCS's ask the engine first." in output, output
+    assert "BGSE own: 8 fight scripts that are not SCS's ask the engine first." in output, output
     assert ('BGSE hunt: 5 walks at party members a creature does not perceive, in scripts the SCS rule did not hook, '
             "yield to the engine's search.") in output, output
     assert ('BGSE hook: 9 SCS scripts hooked, 27 SCS blocks guarded, 5 SCS cloud blocks yield to the engine, '
@@ -547,8 +608,12 @@ def test_installer_matches_reference_and_is_reversible(tmp_path: Path) -> None:
     assert not hook_rule.fights(before['override/b-hkplt.bcs'], ids)
     assert hook_rule.wants_own(before['override/b-hknon.bcs'], ids)
     assert not any(hook_rule.wants_own(installed[f'override/{name.casefold()}.bcs'], ids) for name in HOOKED)
-    for name in (f'{OWN_CREATURE[0]}.cre', f'{OWN_AREA[0]}.are'):
+    for name in (f'{OWN_CREATURE[0]}.cre', f'{OWN_AREA[0]}.are') + RUNTIME_FILES:
         assert installed[f'override/{name.casefold()}'] == before[f'override/{name.casefold()}'], name
+    # What gives a script while the game plays was read from the compiled script: the ActionOverride's actor
+    # sits in the first object, the script in the first string after it.
+    swap = before['override/b-hkswp.bcs'].decode('latin-1')
+    assert swap.count('AC\n51OB') == 2 and '"b-hkbody"' in swap and '"B-HKCHG" ""' in swap, swap
     # The creature that teleports only by script got the innate teleport, known and memorized;
     # the one with a teleport of its own and the one whose scripts do not teleport did not.
     fiend = installed['override/b-hkfnd.cre']

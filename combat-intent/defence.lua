@@ -133,10 +133,12 @@ function M.shield(roles)
         for level in pairs(type(immune.levels)=='table' and immune.levels or {}) do
             if number(level) then s.all[level]=true end
         end
+        -- Each turning, deflection and trap covers exactly its own power level (IESDP 199-201,
+        -- 259); Spell Deflection and Spell Turning carry one effect for each level.
         for _,field in ipairs({'deflectBy','bounceBy','trapBy'}) do
             local by=type(p[field])=='table' and p[field].levels
-            for top in pairs(type(by)=='table' and by or {}) do
-                if number(top) then for level=1,math.min(top,9) do s.personal[level]=true end end
+            for level in pairs(type(by)=='table' and by or {}) do
+                if number(level) and level>=1 and level<=9 then s.personal[level]=true end
             end
         end
         for _ in pairs(type(immune.schools)=='table' and immune.schools or {}) do s.schools=s.schools+1 end

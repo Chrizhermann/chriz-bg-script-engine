@@ -397,6 +397,24 @@ def test_names_is_the_sorted_union_of_override_and_key(game_root):
     assert game.names('PRO') == []
 
 
+def test_area_dialog_store_and_worldmap_resources_are_found_in_biffs(tmp_path):
+    # Areas, dialogs, stores and the world map of the base game live in BIFFs only (EET: OH8300,
+    # OH8400, 170 dialogs, 4 stores); names() and get() must see them like spells and items.
+    (tmp_path / 'data').mkdir()
+    kinds = {'ARE': 0x3F2, 'DLG': 0x3F3, 'STO': 0x3F6, 'WMP': 0x3F7}
+    entries = [(index, code, ext.encode()) for index, (ext, code) in enumerate(kinds.items())]
+    (tmp_path / 'data' / 'x.bif').write_bytes(build_biff(entries))
+    (tmp_path / 'chitin.key').write_bytes(build_key([r'data\X.BIF'], [
+        ('OH8300', kinds['ARE'], 0), ('BALTH', kinds['DLG'], 1), ('TAERUM', kinds['STO'], 2),
+        ('WORLDMAP', kinds['WMP'], 3)]))
+    game = ie.Game(tmp_path)
+    assert {ext: ie.TYPES[ext] for ext in kinds} == kinds
+    assert game.names('ARE') == ['OH8300'] and game.get('OH8300', 'ARE') == b'ARE'
+    assert game.names('DLG') == ['BALTH'] and game.get('balth', 'dlg') == b'DLG'
+    assert game.get('TAERUM', 'STO') == b'STO'
+    assert game.get('WORLDMAP', 'WMP') == b'WMP'
+
+
 def test_compressed_bif_is_recorded_and_returns_none(tmp_path):
     (tmp_path / 'override').mkdir()
     (tmp_path / 'a.bif').write_bytes(b'BIFCV1.0' + b'\0' * 32)
