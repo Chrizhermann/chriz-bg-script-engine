@@ -25,6 +25,12 @@ M.REST_RELAXED_MAX_DIST = 520
 M.MIN_SPACING = 56
 M.RELAXED_SPACING = 40
 
+M.REST_ATTRITION_LIMIT = 5
+M.STONE_DEATH_BIT = 0x80
+M.STONE_XP_GRACE_TICKS = 36   -- exceeds worst-case 30-tick AIUpdate m_bTriggerUpdate cadence before ApplyTriggers reads live m_xpValue
+M.REST_SPAWN_WINDOW_TICKS = 30
+M.UNDROPPABLE_ITEM_BITS = 0x0A -- 0x02 UNSTEALABLE | 0x08 UNDROPPABLE
+
 local function distSq(a, b)
     local dx = a.x - b.x
     local dy = a.y - b.y
@@ -166,6 +172,29 @@ function M.restPerimeter(party, hostiles, candidates)
         end
     end
     return out
+end
+
+function M.shouldStripRestAmbush(ambushCount, limit)
+    local cap = (type(limit) == 'number') and limit or M.REST_ATTRITION_LIMIT
+    return type(ambushCount) == 'number' and ambushCount > cap
+end
+
+function M.shouldZeroPetrifiedXp(input)
+    if type(input) ~= 'table' or input.enabled ~= true then return false end
+    if input.isParty == true then return false end
+    local ea = input.ea
+    if ea == 2 or ea == 3 or ea == 5 then return false end
+    if input.wasSeenLive ~= true then return false end
+    local state = input.state
+    if type(state) ~= 'number' or math.floor(state / M.STONE_DEATH_BIT) % 2 ~= 1 then
+        return false
+    end
+    local stoneTicks = input.stoneTicks
+    if type(stoneTicks) ~= 'number' or stoneTicks < M.STONE_XP_GRACE_TICKS then
+        return false
+    end
+    local xpValue = input.xpValue
+    return type(xpValue) == 'number' and xpValue > 0
 end
 
 return M

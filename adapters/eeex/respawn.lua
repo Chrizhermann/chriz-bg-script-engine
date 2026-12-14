@@ -19,6 +19,8 @@ M.HOSTILE_MIN_EA = 200
 M.CHARMED_PC_EA = 254
 M.SCAN_TICKS = 15
 M.META_CACHE_LIMIT = 128
+M.EQUIP_SLOTS = 39
+local AREA_LIST_KEYS = {'m_lVertSort', 'm_lVertSortBack', 'm_lVertSortUnder', 'm_lVertSortFlight'}
 
 local TICK_MENU = [[
 menu
@@ -58,17 +60,21 @@ local function iterateList(g, list, fn)
     end
 end
 
-local function isAliveSprite(g, sprite)
-    if sprite.m_active ~= nil and sprite.m_active == 0 then return false end
+local function spriteState(g, sprite)
     local getState = rawget(g, 'EEex_Sprite_GetState')
-    local state = nil
     if type(getState) == 'function' then
         local ok, val = pcall(getState, sprite)
-        if ok and type(val) == 'number' then state = val end
+        if ok and type(val) == 'number' then return val end
     end
     local stats = sprite.m_baseStats
-    if type(state) ~= 'number' then state = stats and stats.m_generalState end
+    return stats and stats.m_generalState or nil
+end
+
+local function isAliveSprite(g, sprite)
+    if sprite.m_active ~= nil and sprite.m_active == 0 then return false end
+    local state = spriteState(g, sprite)
     if type(state) ~= 'number' then return false end
+    local stats = sprite.m_baseStats
     local band = rawget(g, 'EEex_BAnd')
     if type(band) == 'function' then
         if band(state, M.DEAD_STATE_MASK) ~= 0 then return false end
@@ -98,6 +104,67 @@ end
 
 local function hasBit(v, bit)
     return type(v) == 'number' and math.floor(v / bit) % 2 == 1
+end
+
+local function addBits(g, val, bits)
+    if type(val) ~= 'number' then return bits end
+    local bor = rawget(g, 'EEex_BOr')
+    if type(bor) == 'function' then
+        local ok, res = pcall(bor, val, bits)
+        if ok and type(res) == 'number' then return res end
+    end
+    local out, bit = val, 1
+    while bit <= bits do
+        if math.floor(bits / bit) % 2 == 1 and math.floor(out / bit) % 2 == 0 then
+            out = out + bit
+        end
+        bit = bit * 2
+    end
+    return out
+end
+
+local function zeroSpriteXp(sprite)
+    pcall(function()
+        if sprite.m_baseStats and sprite.m_baseStats.m_xpValue ~= nil then
+            sprite.m_baseStats.m_xpValue = 0
+        end
+    end)
+    pcall(function()
+        if sprite.m_derivedStats and sprite.m_derivedStats.m_nXPValue ~= nil then
+            sprite.m_derivedStats.m_nXPValue = 0
+        end
+    end)
+end
+
+local function stripSpriteRewards(g, sprite)
+    if not sprite then return end
+    zeroSpriteXp(sprite)
+    pcall(function()
+        if sprite.m_derivedStats and sprite.m_derivedStats.m_nGold ~= nil then
+            sprite.m_derivedStats.m_nGold = 0
+        end
+    end)
+    pcall(function()
+        if sprite.m_baseStats and type(sprite.m_baseStats.m_gold) == 'number' then
+            sprite.m_baseStats.m_gold = 0
+        end
+    end)
+    pcall(function()
+        local eq = sprite.m_equipment
+        local items = eq and eq.m_items
+        if not items then return end
+        local toPtr = rawget(g, 'EEex_UDToPtr')
+        local getFn = items.get
+        for slot = 0, M.EQUIP_SLOTS - 1 do
+            local item = (type(getFn) == 'function') and items:get(slot) or items[slot]
+            if item ~= nil and (type(toPtr) ~= 'function' or type(item) ~= 'userdata' or toPtr(item) ~= 0) then
+                local flags = item.m_flags
+                if type(flags) == 'number' then
+                    item.m_flags = addBits(g, flags, ambush.UNDROPPABLE_ITEM_BITS)
+                end
+            end
+        end
+    end)
 end
 
 -- Real CGameSpawning in EEex v1.3.1 stores CAreaFileRandomMonsterSpawningPoint inline at
@@ -326,11 +393,15 @@ function M.new(g, options)
     options = options or {}
     local respawnsEnabled = options.respawns ~= false
     local ambushesEnabled = options.ambushes ~= false
+    local antiFarmingEnabled = options.antiFarming ~= false
     local isEngineEnabled = options.isEnabled
 
     local metaCache, metaCount = {}, 0
     local heldPoints, prevCountdowns, prevWaiting = {}, {}, {}
     local knownHostiles = {}
+    local seenLiveSprites = {}
+    local stoneSeenAt = {}
+    local restWindowUntil, restWindowCounted, restWindowStrip = nil, false, false
     local lastAreaKey, lastTick = nil, nil
     local lastSpawnArea, lastSpawnTick = nil, nil
     local lastFastMs = nil
@@ -343,6 +414,9 @@ function M.new(g, options)
         armed = 0,
         restJumps = 0,
         restRelocated = 0,
+        restAmbushEvents = 0,
+        restAttrition = 0,
+        stoneXpZeroed = 0,
     }
 
     local function engineOn()
@@ -385,8 +459,8 @@ function M.new(g, options)
         local getObj = rawget(g, 'EEex_GameObject_Get')
         local isSprite = rawget(g, 'EEex_GameObject_IsSprite')
         if type(getObj) ~= 'function' then return out, byId end
-        for _, list in ipairs({area.m_lVertSort, area.m_lVertSortBack}) do
-            iterateList(g, list, function(id)
+        for _, key in ipairs(AREA_LIST_KEYS) do
+            iterateList(g, area[key], function(id)
                 if type(id) == 'number' and not seen[id] and not (partyIds and partyIds[id]) then
                     seen[id] = true
                     local obj = getObj(id)
@@ -421,8 +495,8 @@ function M.new(g, options)
         local spawnType = type(types) == 'table' and types.SPAWNING or 0x20
         if type(getObj) ~= 'function' then return out end
         local ordinals = {}
-        for _, list in ipairs({area.m_lVertSort, area.m_lVertSortBack}) do
-            iterateList(g, list, function(id)
+        for _, key in ipairs(AREA_LIST_KEYS) do
+            iterateList(g, area[key], function(id)
                 if type(id) == 'number' and not seen[id] then
                     seen[id] = true
                     local obj = getObj(id)
@@ -511,13 +585,64 @@ function M.new(g, options)
         return false
     end
 
+    local function scanPetrifiedXp(area, partyIds, active, tick)
+        local getObj = rawget(g, 'EEex_GameObject_Get')
+        local isSprite = rawget(g, 'EEex_GameObject_IsSprite')
+        if type(getObj) ~= 'function' then return end
+        local seen = {}
+        for _, key in ipairs(AREA_LIST_KEYS) do
+            iterateList(g, area[key], function(id)
+                if type(id) == 'number' and not seen[id] and not (partyIds and partyIds[id]) then
+                    seen[id] = true
+                    local obj = getObj(id)
+                    if obj and (type(isSprite) ~= 'function' or isSprite(obj, true)) then
+                        local state = spriteState(g, obj)
+                        if type(state) == 'number' then
+                            if not hasBit(state, ambush.STONE_DEATH_BIT) then
+                                stoneSeenAt[id] = nil
+                                local hp = obj.m_baseStats and obj.m_baseStats.m_hitPoints
+                                if type(hp) == 'number' and hp > 0 then
+                                    seenLiveSprites[id] = true
+                                end
+                            else
+                                if stoneSeenAt[id] == nil or tick < stoneSeenAt[id] then
+                                    stoneSeenAt[id] = tick
+                                end
+                                if active then
+                                    local okB, bxp = pcall(function() return obj.m_baseStats and obj.m_baseStats.m_xpValue end)
+                                    local okD, dxp = pcall(function() return obj.m_derivedStats and obj.m_derivedStats.m_nXPValue end)
+                                    local xpVal = 0
+                                    if okB and type(bxp) == 'number' and bxp > xpVal then xpVal = bxp end
+                                    if okD and type(dxp) == 'number' and dxp > xpVal then xpVal = dxp end
+                                    if ambush.shouldZeroPetrifiedXp({
+                                        enabled = true,
+                                        isParty = false,
+                                        ea = spriteEA(obj),
+                                        state = state,
+                                        stoneTicks = tick - stoneSeenAt[id],
+                                        wasSeenLive = seenLiveSprites[id] == true,
+                                        xpValue = xpVal,
+                                    }) then
+                                        zeroSpriteXp(obj)
+                                        counts.stoneXpZeroed = counts.stoneXpZeroed + 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
     local api = {}
 
     function api:invalidate()
         lastAreaKey, lastTick = nil, nil
         lastSpawnArea, lastSpawnTick = nil, nil
         lastFastMs = nil
-        heldPoints, prevCountdowns, prevWaiting, knownHostiles = {}, {}, {}, {}
+        heldPoints, prevCountdowns, prevWaiting, knownHostiles, seenLiveSprites, stoneSeenAt = {}, {}, {}, {}, {}, {}
+        restWindowUntil, restWindowCounted, restWindowStrip = nil, false, false
         dirty, checkPending = true, true
     end
 
@@ -547,7 +672,8 @@ function M.new(g, options)
 
         if not sameArea then
             heldPoints, prevCountdowns, prevWaiting = {}, {}, {}
-            knownHostiles = {}
+            knownHostiles, seenLiveSprites, stoneSeenAt = {}, {}, {}
+            restWindowUntil, restWindowCounted, restWindowStrip = nil, false, false
         end
 
         local partyIds = collectPartyIds()
@@ -561,16 +687,44 @@ function M.new(g, options)
             end
         end
 
-        local party = nil
-        if restJump and ambushesEnabled and activeEngine and #newlyAppeared > 0 then
+        if restJump then
             counts.restJumps = counts.restJumps + 1
-            party = partyInArea(g, areaKey)
-            if #party > 0 then
-                relocateRestAmbush(area, party, newlyAppeared)
-            end
-        elseif restJump then
-            counts.restJumps = counts.restJumps + 1
+            restWindowUntil = tick + ambush.REST_SPAWN_WINDOW_TICKS
+            restWindowCounted = false
+            restWindowStrip = false
+        elseif restWindowUntil ~= nil and (tick < lastTick or tick > restWindowUntil) then
+            restWindowUntil = nil
+            restWindowCounted = false
+            restWindowStrip = false
         end
+
+        local inRestWindow = sameArea and restWindowUntil ~= nil and tick <= restWindowUntil
+        local party = nil
+        if inRestWindow and activeEngine and #newlyAppeared > 0 then
+            if ambushesEnabled then
+                party = partyInArea(g, areaKey)
+                if #party > 0 then
+                    relocateRestAmbush(area, party, newlyAppeared)
+                end
+            end
+            if antiFarmingEnabled then
+                if not restWindowCounted then
+                    restWindowCounted = true
+                    local nextCnt = getAreaVar(g, area, 'BGSE_RA_CNT') + 1
+                    setAreaVar(g, area, 'BGSE_RA_CNT', nextCnt)
+                    counts.restAmbushEvents = counts.restAmbushEvents + 1
+                    restWindowStrip = ambush.shouldStripRestAmbush(nextCnt, ambush.REST_ATTRITION_LIMIT)
+                end
+                if restWindowStrip then
+                    for _, h in ipairs(newlyAppeared) do
+                        stripSpriteRewards(g, h.sprite)
+                        counts.restAttrition = counts.restAttrition + 1
+                    end
+                end
+            end
+        end
+
+        scanPetrifiedXp(area, partyIds, activeEngine and antiFarmingEnabled, tick)
 
         -- Refresh hostile snapshot for this area
         knownHostiles = {}
@@ -584,7 +738,7 @@ function M.new(g, options)
 
         local spawns = collectSpawns(area)
         if #spawns == 0 then
-            checkPending = respawnsEnabled or ambushesEnabled
+            checkPending = respawnsEnabled or ambushesEnabled or antiFarmingEnabled
             return false
         end
         checkPending = true
@@ -681,7 +835,7 @@ function M.new(g, options)
     end
 
     function api:fastStep()
-        if not respawnsEnabled and not ambushesEnabled and not dirty and not checkPending then
+        if not respawnsEnabled and not ambushesEnabled and not antiFarmingEnabled and not dirty and not checkPending then
             return false
         end
         local getTicks = rawget(g, 'Infinity_GetClockTicks')
@@ -716,12 +870,22 @@ function M.new(g, options)
         end
     end
 
+    function api:setAntiFarmingEnabled(value)
+        local nextVal = (value == true)
+        if nextVal ~= antiFarmingEnabled then
+            antiFarmingEnabled = nextVal
+            dirty = true
+            lastFastMs = nil
+        end
+    end
+
     function api:inspect()
         local held = 0
         for _ in pairs(heldPoints) do held = held + 1 end
         return {
             respawns = respawnsEnabled,
             ambushes = ambushesEnabled,
+            antiFarming = antiFarmingEnabled,
             lastArea = lastAreaKey or false,
             held = held,
             lastError = lastError,
@@ -732,6 +896,9 @@ function M.new(g, options)
                 armed = counts.armed,
                 restJumps = counts.restJumps,
                 restRelocated = counts.restRelocated,
+                restAmbushEvents = counts.restAmbushEvents,
+                restAttrition = counts.restAttrition,
+                stoneXpZeroed = counts.stoneXpZeroed,
             },
         }
     end

@@ -19,6 +19,7 @@ function M.install(g,options)
     end
     local ambushesOn=hook.ini(g,'Ambushes')~=0
     local respawnsOn=hook.ini(g,'Respawns')~=0
+    local antiFarmingOn=hook.ini(g,'AntiFarming')~=0
     options.ambushes=ambushesOn
     if options.choice==nil then
         local ok,value=pcall(choice.new,g,{director=options.director,enabled=hook.ini(g,'Choice')~=0,
@@ -46,6 +47,7 @@ function M.install(g,options)
     local respawnInstance=options.respawn
     if respawnInstance==nil then
         local ok,value=pcall(respawn.new,g,{respawns=respawnsOn,ambushes=ambushesOn,
+            antiFarming=antiFarmingOn,
             hookListeners=(options.arena==false),hookDestroyed=true,
             isEnabled=function() return rootRef~=nil and rootRef.gate~=nil and rootRef.gate:on()==true end})
         if ok then respawnInstance=value end
@@ -90,6 +92,10 @@ function M.install(g,options)
     function root.setRespawns(value,persist)
         if respawnInstance then respawnInstance:setRespawnsEnabled(value) end
         if persist then hook.store(g,'Respawns',value) end
+    end
+    function root.setAntiFarming(value,persist)
+        if respawnInstance then respawnInstance:setAntiFarmingEnabled(value) end
+        if persist then hook.store(g,'AntiFarming',value) end
     end
     function root.setFirstContact(value,persist)
         if firstContactInstance then firstContactInstance:setEnabled(value) end

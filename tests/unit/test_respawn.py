@@ -403,3 +403,270 @@ def test_eeex_respawn_native_cgamespawning_memory_layout(backend):
         assert(#queued == 0 and api:inspect().counts.restRelocated == 0)
         """,
     )
+
+
+@pytest.mark.parametrize('backend', ['lua51', 'luajit21'])
+def test_antifarming_policy_and_adapter(backend):
+    _run_lua(
+        backend,
+        """
+        local ambush = require('combat-intent.ambush')
+        local respawnMod = require('adapters.eeex.respawn')
+
+        -- 1. Pure policy: rest attrition threshold (> 5)
+        for i = 0, 5 do
+            assert(ambush.shouldStripRestAmbush(i) == false)
+        end
+        assert(ambush.shouldStripRestAmbush(6) == true)
+        assert(ambush.shouldStripRestAmbush(10) == true)
+        assert(ambush.shouldStripRestAmbush(nil) == false)
+
+        -- 2. Pure policy: petrification XP zeroing
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 255, state = 0x80, stoneTicks = 36, wasSeenLive = true, xpValue = 7000
+        }) == true)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 128, state = 0x81, stoneTicks = 36, wasSeenLive = true, xpValue = 1400
+        }) == true)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 255, state = 0x80, stoneTicks = 35, wasSeenLive = true, xpValue = 7000
+        }) == false)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 255, state = 0x80, stoneTicks = nil, wasSeenLive = true, xpValue = 7000
+        }) == false)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = false, isParty = false, ea = 255, state = 0x80, stoneTicks = 36, wasSeenLive = true, xpValue = 7000
+        }) == false)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = true, ea = 2, state = 0x80, stoneTicks = 36, wasSeenLive = true, xpValue = 7000
+        }) == false)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = true, ea = 254, state = 0x80, stoneTicks = 36, wasSeenLive = true, xpValue = 7000
+        }) == false)
+        for _, friendlyEa in ipairs({2, 3, 5}) do
+            assert(ambush.shouldZeroPetrifiedXp({
+                enabled = true, isParty = false, ea = friendlyEa, state = 0x80, stoneTicks = 36, wasSeenLive = true, xpValue = 7000
+            }) == false)
+        end
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 255, state = 0x80, stoneTicks = 36, wasSeenLive = false, xpValue = 7000
+        }) == false)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 255, state = 0, stoneTicks = 36, wasSeenLive = true, xpValue = 7000
+        }) == false)
+        assert(ambush.shouldZeroPetrifiedXp({
+            enabled = true, isParty = false, ea = 255, state = 0x80, stoneTicks = 36, wasSeenLive = true, xpValue = 0
+        }) == false)
+
+        -- 3. Adapter: Rest-ambush attrition (Area A: 1..5 full, 6+ stripped; Area B: fresh) + Petrify XP
+        local gameTime = 1000
+        local areaAVars, areaBVars = {}, {}
+        local areaA = {
+            m_resref = {get = function() return 'BG1401' end},
+            m_header = {m_areaType = 0},
+            m_lVertSort = {},
+            m_lVertSortBack = {},
+            m_lVertSortUnder = {},
+            m_lVertSortFlight = {},
+        }
+        local areaB = {
+            m_resref = {get = function() return 'BG4501' end},
+            m_header = {m_areaType = 0},
+            m_lVertSort = {},
+            m_lVertSortBack = {},
+            m_lVertSortUnder = {},
+            m_lVertSortFlight = {},
+        }
+        local activeArea = areaA
+        local activeVars = areaAVars
+        local pc = {
+            m_id = 1, m_active = 1, m_pArea = areaA,
+            m_pos = {x = 500, y = 500},
+            m_baseStats = {m_hitPoints = 40, m_generalState = 0, m_xpValue = 0},
+            m_derivedStats = {m_nXPValue = 0, m_nGold = 0},
+            m_typeAI = {m_EnemyAlly = 2},
+        }
+        local objs = {[1] = pc}
+
+        local g = {
+            CGameObjectType = {SPAWNING = 0x20},
+            EngineGlobals = {g_pBaldurChitin = {m_pObjectGame = {m_worldTime = {m_gameTime = 1000}}}},
+            EEex_Area_GetVisible = function() return activeArea end,
+            EEex_Sprite_GetInPortrait = function(i) return i == 0 and pc or nil end,
+            EEex_GameObject_Get = function(id) return objs[id] end,
+            EEex_GameObject_IsSprite = function(o, allowDead)
+                if not o or o.m_objectType == 0x20 then return false end
+                if allowDead then return true end
+                local st = o.m_baseStats and o.m_baseStats.m_generalState or 0
+                return math.floor(st / 64) % 64 == 0
+            end,
+            EEex_Area_GetVariableInt = function(a, k)
+                local store = (a == areaB) and areaBVars or areaAVars
+                return store[k] or 0
+            end,
+            EEex_Area_SetVariableInt = function(a, k, v)
+                local store = (a == areaB) and areaBVars or areaAVars
+                store[k] = v
+            end,
+            EEex_GameState_GetGlobalInt = function() return 0 end,
+            EEex_Area_GetNearestOpenPosition = function(_, px, py) return px, py end,
+            EEex_Action_QueueResponseStringOnAIBase = function() end,
+        }
+        local function setTime(t)
+            gameTime = t
+            g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime = t
+        end
+        local function makeMob(id, xp, gold, itemFlags, summoned)
+            local item = {m_flags = itemFlags}
+            local items = {
+                _slots = {[2] = item},
+                get = function(self, s) return self._slots[s] end,
+            }
+            return {
+                m_id = id, m_active = 1, m_pArea = activeArea,
+                m_pos = {x = 900, y = 500},
+                m_typeAI = {m_EnemyAlly = 255},
+                m_lSummonedBy = {m_Instance = summoned and 1 or -1},
+                m_nCopyParent = -1,
+                m_baseStats = {m_hitPoints = 30, m_generalState = 0, m_xpValue = xp},
+                m_derivedStats = {m_nXPValue = xp, m_nGold = gold},
+                m_equipment = {m_items = items},
+            }
+        end
+
+        -- Pre-placed statue on areaA entry keeps its XP until revived and re-petrified
+        local preStatue = makeMob(50, 4000, 0, 0x01, false)
+        preStatue.m_baseStats.m_generalState = 0x80
+        -- Live basilisk on Front list (#spawns == 0) + live familiar (EA = 3)
+        local basilisk = makeMob(51, 7000, 0, 0x01, false)
+        local familiar = makeMob(52, 500, 0, 0x01, false)
+        familiar.m_typeAI.m_EnemyAlly = 3
+        objs[50], objs[51], objs[52] = preStatue, basilisk, familiar
+        areaA.m_lVertSort = {1, 50, 52}
+        areaA.m_lVertSortUnder = {51}
+
+        local api = respawnMod.new(g, {hookListeners = false, isEnabled = function() return true end})
+        api:step()
+        assert(preStatue.m_baseStats.m_xpValue == 4000, 'pre-placed statue must keep 1st-time XP')
+        assert(basilisk.m_baseStats.m_xpValue == 7000)
+
+        -- Peaceful 8-hour rest (#newlyAppeared == 0) must NOT increment BGSE_RA_CNT
+        setTime(1000 + 36000)
+        api:step()
+        assert((areaAVars['BGSE_RA_CNT'] or 0) == 0)
+
+        -- Petrify basilisk and familiar + party member: XP stays intact on tick 0 (allows ApplyTriggers payout)
+        basilisk.m_baseStats.m_generalState = 0x80
+        familiar.m_baseStats.m_generalState = 0x80
+        pc.m_baseStats.m_generalState = 0x80
+        setTime(gameTime + 15)
+        api:step()
+        assert(basilisk.m_baseStats.m_xpValue == 7000, 'must preserve 1st-time XP on petrify tick 0')
+        assert(api:inspect().counts.stoneXpZeroed == 0)
+        -- After +30 ticks (inside grace window): still preserved; after STONE_XP_GRACE_TICKS (36 ticks): zeroed once; familiar and party stay untouched
+        setTime(gameTime + 30)
+        api:step()
+        assert(basilisk.m_baseStats.m_xpValue == 7000, 'must preserve 1st-time XP through 30-tick ApplyTriggers window')
+        setTime(gameTime + 6)
+        api:step()
+        assert(basilisk.m_baseStats.m_xpValue == 0 and basilisk.m_derivedStats.m_nXPValue == 0)
+        assert(familiar.m_baseStats.m_xpValue == 500, 'familiar must never be zeroed')
+        assert(pc.m_baseStats.m_generalState == 0x80)
+        pc.m_baseStats.m_generalState = 0
+        assert(api:inspect().counts.stoneXpZeroed == 1)
+
+        -- Un-petrify preStatue, see it alive (clears stoneSeenAt), petrify it: keeps XP at +0 and +30, zeroed at +36
+        preStatue.m_baseStats.m_generalState = 0
+        setTime(gameTime + 15)
+        api:step()
+        assert(preStatue.m_baseStats.m_xpValue == 4000)
+        preStatue.m_baseStats.m_generalState = 0x80
+        setTime(gameTime + 15)
+        api:step()
+        assert(preStatue.m_baseStats.m_xpValue == 4000)
+        setTime(gameTime + 30)
+        api:step()
+        assert(preStatue.m_baseStats.m_xpValue == 4000)
+        setTime(gameTime + 6)
+        api:step()
+        assert(preStatue.m_baseStats.m_xpValue == 0)
+        assert(api:inspect().counts.stoneXpZeroed == 2)
+
+        -- Rest ambushes 1..5 in areaA keep full XP, gold, and item flags
+        for wave = 1, 5 do
+            local m = makeMob(100 + wave, 975, 120, 0x01, false)
+            objs[100 + wave] = m
+            areaA.m_lVertSort[#areaA.m_lVertSort + 1] = 100 + wave
+            setTime(gameTime + 4600)
+            api:step()
+            assert(areaAVars['BGSE_RA_CNT'] == wave)
+            assert(m.m_baseStats.m_xpValue == 975 and m.m_derivedStats.m_nGold == 120)
+            assert(m.m_equipment.m_items._slots[2].m_flags == 0x01)
+        end
+
+        -- Rest ambush 6 in areaA with async CMessageHandler delivery:
+        -- clock jumps +4600 with #newlyAppeared == 0, then m6 arrives at +2 ticks and m6b at +4 ticks in same window!
+        -- Must count BGSE_RA_CNT == 6 ONCE and strip both m6 and m6b; summoned ignored.
+        setTime(gameTime + 4600)
+        api:step()
+        assert(areaAVars['BGSE_RA_CNT'] == 5, 'async rest window must not increment until hostiles appear')
+        local m6 = makeMob(106, 975, 120, 0x01, false)
+        local sum6 = makeMob(107, 500, 50, 0x01, true)
+        objs[106], objs[107] = m6, sum6
+        areaA.m_lVertSort[#areaA.m_lVertSort + 1] = 106
+        areaA.m_lVertSort[#areaA.m_lVertSort + 1] = 107
+        setTime(gameTime + 2)
+        api:step()
+        assert(areaAVars['BGSE_RA_CNT'] == 6)
+        assert(m6.m_baseStats.m_xpValue == 0 and m6.m_derivedStats.m_nXPValue == 0 and m6.m_derivedStats.m_nGold == 0)
+        assert(m6.m_equipment.m_items._slots[2].m_flags == 0x0B)
+        assert(sum6.m_baseStats.m_xpValue == 500 and sum6.m_equipment.m_items._slots[2].m_flags == 0x01)
+        local m6b = makeMob(108, 975, 120, 0x01, false)
+        objs[108] = m6b
+        areaA.m_lVertSort[#areaA.m_lVertSort + 1] = 108
+        setTime(gameTime + 2)
+        api:step()
+        assert(areaAVars['BGSE_RA_CNT'] == 6, 'second pack arrival in same rest window must not double-count')
+        assert(m6b.m_baseStats.m_xpValue == 0 and m6b.m_equipment.m_items._slots[2].m_flags == 0x0B)
+
+        -- Move to areaB: independent per-area counter starts at 1 with full rewards,
+        -- and seenLiveSprites resets across area transitions (even if an actor ID matches areaA)
+        activeArea = areaB
+        pc.m_pArea = areaB
+        local statueReusedId = makeMob(106, 4000, 0, 0x01, false)
+        statueReusedId.m_baseStats.m_generalState = 0x80
+        objs[106] = statueReusedId
+        areaB.m_lVertSort = {1, 106}
+        setTime(gameTime + 15)
+        api:step()
+        setTime(gameTime + 36)
+        api:step()
+        assert(statueReusedId.m_baseStats.m_xpValue == 4000, 'seenLiveSprites must reset on area transition')
+        local wyvern = makeMob(201, 1400, 80, 0x01, false)
+        objs[201] = wyvern
+        areaB.m_lVertSort = {1, 106, 201}
+        setTime(gameTime + 4600)
+        api:step()
+        assert(areaBVars['BGSE_RA_CNT'] == 1)
+        assert(wyvern.m_baseStats.m_xpValue == 1400 and wyvern.m_derivedStats.m_nGold == 80)
+        assert(wyvern.m_equipment.m_items._slots[2].m_flags == 0x01)
+
+        -- Disable toggle stops both rest attrition and petrification XP zeroing
+        api:setAntiFarmingEnabled(false)
+        assert(api:inspect().antiFarming == false)
+        areaBVars['BGSE_RA_CNT'] = 5
+        local wyvern2 = makeMob(202, 1400, 80, 0x01, false)
+        objs[202] = wyvern2
+        areaB.m_lVertSort = {1, 201, 202}
+        setTime(gameTime + 4600)
+        api:step()
+        assert(areaBVars['BGSE_RA_CNT'] == 5)
+        assert(wyvern2.m_baseStats.m_xpValue == 1400 and wyvern2.m_equipment.m_items._slots[2].m_flags == 0x01)
+        wyvern2.m_baseStats.m_generalState = 0x80
+        setTime(gameTime + 15)
+        api:step()
+        setTime(gameTime + 40)
+        api:step()
+        assert(wyvern2.m_baseStats.m_xpValue == 1400)
+        """,
+    )
