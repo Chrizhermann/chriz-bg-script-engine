@@ -70,15 +70,18 @@ local function list(t) return type(t)=='table' and t or {} end
 -- The creature's wit and danger weight (combat-intent/mind.lua): clever and 1 without a profile.
 local function wit(input)
     local m=type(input)=='table' and input.mind
-    return type(m)=='table' and (m.wit=='normal' or m.wit=='dull') and m.wit or 'clever'
+    return type(m)=='table' and (m.wit=='mastermind' or m.wit=='normal' or m.wit=='dull') and m.wit or 'clever'
 end
+local function sharp(w) return w=='clever' or w=='mastermind' end
 local function danger(input)
     local m=type(input)=='table' and input.mind
     return type(m)=='table' and number(m.danger) and m.danger>0 and m.danger or 1
 end
 M.wit=wit
--- A dull creature's chance to leave after an explosion hurt it (see the top).
-function M.painChance(f,weight)
+-- A dull creature's chance to leave after an explosion hurt it (mindless constructs/undead never
+-- flee from pain).
+function M.painChance(f,weight,painless)
+    if painless==true then return 0 end
     return clamp(M.painScale*(1-targeting.health(f))*(number(weight) and weight or 1),0,1)
 end
 -- Whether f is berserk or raging and still has more than rageHealth of its hit points.
@@ -307,7 +310,7 @@ function M.delta(input,q)
     local speed=speedOf(f)
     local t=M.ROUND+targeting.distance(f,q)/speed
     local most=cap(input,f,hurts)
-    local even=w~='clever'
+    local even=not sharp(w)
     local stay=math.min(loss(input,hurts,f,f,f,speed,t,even),most)
     local go=math.min(loss(input,hurts,f,f,q,speed,t,even),most)
     return (stay-go)*danger(input)
@@ -326,7 +329,7 @@ function M.leap(input,q,cast)
     cast=number(cast) and cast>0 and cast or 0
     local t=M.ROUND+cast
     local most=cap(input,f,hurts)
-    local even=w~='clever'
+    local even=not sharp(w)
     local function inside(z,p)
         local px,py=flat(p)
         local cx,cy=flat(z)
@@ -376,7 +379,7 @@ function M.through(input,cast)
             local p,first=breaks(z,f)
             p=clamp(p,0,1)
             if p>0 then
-                local n=sits(z,f,from,cast,first,w~='clever')
+                local n=sits(z,f,from,cast,first,not sharp(w))
                 local k=math.floor(n)
                 chance=chance*(1-p)^k*(1-p*(n-k))
             end
@@ -397,7 +400,7 @@ function M.explain(input,cast)
     for _,z in ipairs(input.zones) do
         if M.valid(z) and M.inside(z,f) then
             local p,first=breaks(z,f)
-            out[#out+1]={id=z.id,next=z.next,left=z.left,from=from,count=sits(z,f,from,cast,first,wit(input)~='clever'),
+            out[#out+1]={id=z.id,next=z.next,left=z.left,from=from,count=sits(z,f,from,cast,first,not sharp(wit(input))),
                 breaks=clamp(p,0,1),stopped=first>0 and first<math.huge and first or nil}
         end
     end
@@ -434,8 +437,8 @@ function M.escape(input)
     if M.raging(f) then return nil,'raging' end
     local w=wit(input)
     local forced=w=='dull'
-    if forced and not input.pained then return nil,'dull' end
-    local even,weight=w~='clever',danger(input)
+    if forced and (type(input.mind)=='table' and input.mind.painless==true or not input.pained) then return nil,'dull' end
+    local even,weight=not sharp(w),danger(input)
     local speed=speedOf(f)
     local most=cap(input,f,hurts)
     local px,py=flat(f)

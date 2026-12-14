@@ -572,6 +572,12 @@ do
     local dull={resref='FLANK',kind='flank',melee=true,worth=0.3,cost=0,score=0.3,speed=0,point={x=100,y=100},target=6}
     zones.adjust(input({zones={zone(fire)},mind=mind.new({wit='dull'})},{x=600}),dull,{})
     assert(dull.worth==0.3)
+    -- Mindless (painless) dull creatures ignore pain and never flee clouds; masterminds time explosions like clever.
+    assert(zones.painChance(input().frame.self,1,true)==0)
+    local mindless=input({zones={zone(fire)},pained=true,mind=mind.new({wit='dull',painless=true})})
+    assert(select(2,zones.escape(mindless))=='dull')
+    local mm=input({zones={zone(fire,{next=1})},mind=mind.new({wit='mastermind'})})
+    assert(zones.through(mm,3)==0)
     groups=groups+1
 end
 return groups

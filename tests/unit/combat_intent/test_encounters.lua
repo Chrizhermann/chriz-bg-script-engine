@@ -116,6 +116,8 @@ locks.BG0615[1]='OTHER'
 locks.NEWAREA={'X'}
 assert(encounters.ARENA_LOCKS.BG0615[1]=='Door0614' and encounters.ARENA_LOCKS.NEWAREA==nil)
 assert(encounters.arenaLocks().BG0615[1]=='Door0614' and encounters.arenaLocks().NEWAREA==nil)
+assert(orders.check({wit='mastermind',witBonus=20,witFrom=4}))
+assert(not orders.check({wit='genius'}) and not orders.check({witBonus=80}) and not orders.check({witFrom=9}))
 groups=groups+1
 
 return groups

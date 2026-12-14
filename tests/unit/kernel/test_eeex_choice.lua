@@ -608,7 +608,7 @@ local function armed(s,slot,resref)
 end
 local function sturdy(s) s.m_baseStats.m_hitPoints=80;s.stats[1]=80;return s end
 local mage=g7.add(sprite(1,0,0,255))
-mage.stats[2]=8
+mage.stats[2]=8;mage.stats[34]=12;mage.stats[38]=18;mage.stats[39]=16
 learn(mage,2,'TESTBOLT',2);learn(mage,3,'TESTSTON')
 local swordA=g7.add(sturdy(armed(sprite(11,40,0,2,{m_curAction=action(3,'',1)}),35,'TESTSWRD')))
 g7.add(sturdy(armed(sprite(12,50,0,2,{m_curAction=action(3,'',1)}),35,'TESTSWRD')))
@@ -1110,6 +1110,7 @@ local foe=g10.add(sprite(11,60,0,2))
 foe.stats[2]=5
 local dir10=directors.new(g10,{reader=reader9})
 local ch10=choices.new(g10,{reader=reader9,director=dir10,seed=19})
+ch10:setWit(false)
 local rows10={}
 ch10:setSink(function(row) rows10[#rows10+1]=row end)
 runtime.install(g10,{director=dir10,choice=ch10,version='test'})
@@ -2177,13 +2178,13 @@ local reader29={problems={},idsName=reader.idsName,get=reader.get,lookup=functio
         end
         return reader.lookup(kind,key)
     end}
--- 1 is dull (INT 4, WIS 8: danger 0.9); 2 is clever by its kind (a mage's file without meant
--- values) and has 60 hit points; 3 is dull and of average wisdom (INT 3, WIS 10).
+-- 1 is dull (INT 4, WIS 8: danger 0.9); 2 is clever (INT 16, WIS 10, level 8) and has 60 hit points;
+-- 3 is dull and of average wisdom (INT 3, WIS 10).
 local dull=g29.add(sprite(1,500,500,255,{m_pArea=AREA29}))
 dull.stats[38],dull.stats[39]=4,8
 learn(dull,2,'TESTBOLT',2)
 local clever=g29.add(sprite(2,520,500,255,{m_pArea=AREA29,m_baseStats={m_hitPoints=60,m_generalState=0}}))
-clever.stats[1]=60
+clever.stats[1]=60;clever.stats[34]=8;clever.stats[38]=16;clever.stats[39]=10
 learn(clever,2,'TESTBOLT',2)
 local calm=g29.add(sprite(3,480,500,255,{m_pArea=AREA29}))
 calm.stats[38],calm.stats[39]=3,10
@@ -2208,7 +2209,7 @@ assert(claim29(dull,100)==true)
 local w=last29('wit',1)
 assert(w and w.tick==100 and w.step=='dull' and w.from=='stats' and w.int==4 and w.wis==8 and
     math.abs(w.danger-0.9)<1e-9 and w.difficulty==nil and w.family=='mage' and w.resref=='TEST1' and
-    w.group=='high' and w.race=='HUMAN' and math.abs(w.best-0.4)<1e-9)
+    w.group=='caster' and w.race=='HUMAN' and math.abs(w.best-0.4)<1e-9 and w.score<25)
 local c=last29('choice',1)
 assert(c.tick==100 and c.spell=='TESTBOLT' and c.wit=='dull' and counts().pains==0)
 assert(g29.BGSE_Zones(dull,'mage','s1')==true)
@@ -2263,8 +2264,8 @@ local pains=counts().pains
 states[2]=75
 assert(claim29(clever,200)==true)
 w=last29('wit',2)
-assert(w and w.step=='clever' and w.from=='kind' and w.int==15 and w.wis==10 and w.danger==1 and
-    math.abs(w.best-0.8)<1e-9)
+assert(w and w.step=='clever' and w.from=='stats' and w.int==16 and w.wis==10 and w.danger==1 and
+    w.score>=55 and w.best>0.65 and w.best<0.85)
 c=last29('choice',2)
 assert(c.castKind=='escape' and c.forced==nil and c.wit=='clever')
 states[2]=77
@@ -2298,6 +2299,11 @@ assert(w.tick==320 and w.step=='clever' and w.from=='override' and w.int==15 and
 local ok,why=ch29:setWitOverrides('TEST1')
 assert(ok==false and why=='overrides')
 assert(ch29:setWitOverrides(nil)==true and claim29(dull,330)==true and last29('wit',1).step=='dull')
+-- Encounter orders (wit, witBonus, witFrom) and mindless painless creatures: a Stone Golem stays
+-- painless in clouds and an order lifts a creature to mastermind cleanly.
+assert(ch29:setOrders({TEST1={wit='mastermind',witFrom=3}})==true)
+assert(claim29(dull,335)==true and last29('wit',1).step=='mastermind' and last29('wit',1).score>=85)
+assert(ch29:setOrders(nil)==true)
 -- Wit off: every creature thinks with the default profile (clever), without 'wit' rows; on again,
 -- each profile is made anew.
 ch29:setWit(false)
@@ -2342,6 +2348,7 @@ nearRec.abilities[1].range=10
 records.TESTNEAR=nearRec
 local g30=world()
 local m30=g30.add(sprite(1,0,0,255))
+m30.stats[34]=20;m30.stats[38]=21;m30.stats[39]=21
 learn(m30,2,'TESTNEAR',3)
 local e30=g30.add(sprite(11,410,0,2))
 local dir30=directors.new(g30,{reader=reader})
@@ -2463,6 +2470,7 @@ local function setup(seed,orders)
 end
 local g32,ch32,root32,last32,claim32=setup(32)
 local m32=g32.add(sprite(1,0,0,255))
+m32.stats[34]=15;m32.stats[38]=19;m32.stats[39]=17
 learn(m32,1,'TESTSEE')
 local e32=g32.add(sprite(11,300,0,2))
 assert(claim32(m32,100)==true and ch32:inspect().search.posts==1)
@@ -2591,6 +2599,7 @@ end
 -- of play.
 local g44,ch44,root44,last44,claim44=setup(44)
 local m44=g44.add(sprite(1,0,0,255))
+m44.stats[34]=15;m44.stats[38]=19;m44.stats[39]=17
 local e44=g44.add(sprite(11,300,0,2))
 assert(claim44(m44,100)==true)
 e44.m_timedEffectList={{m_effectId=213}}
@@ -2609,6 +2618,7 @@ assert(claim44(m44,200)==true and #root44.inspect().director.areas.AR0001.away==
 -- of play, not hunted, guarded like a mazed one; its wounds are no friend's (choices.ailing).
 local g45,ch45,root45,last45,claim45=setup(45)
 local m45=g45.add(sprite(1,0,0,255))
+m45.stats[34]=15;m45.stats[38]=19;m45.stats[39]=17
 local e45=g45.add(sprite(11,300,0,2))
 assert(claim45(m45,100)==true)
 e45.m_typeAI.m_EnemyAlly=255;e45.state=0x2000
@@ -2691,7 +2701,7 @@ local function doorFight(seed,int,wis)
     w.BGSE_Act(m)
     return w,c,lastOf
 end
-local g38,ch38,last38=doorFight(38)
+local g38,ch38,last38=doorFight(38,18,16)
 assert(g38.queued[#g38.queued].text=='SpellPointRES("TESTDOOR",[180.0])' and last38('teleport').innate==nil and
     ch38:inspect().search.counts.teleports==1)
 local g39,ch39,last39=doorFight(39,4,8)
@@ -3589,9 +3599,10 @@ end
 local function thief(fields)
     local s=sprite(1,0,0,255,fields)
     s.m_typeAI.m_Class=4;s.stats[135]=60;s.m_nModalState=0
+    if not (fields and fields.stats) then s.stats[34]=15;s.stats[38]=19;s.stats[39]=17 end
     return s
 end
-local g,ch,root,last,count,claim=setup(71)
+local g,ch,root,last,count,claim=setup(70)
 local t=g.add(thief())
 assert(claim(t,100)==true)
 g.BGSE_Act(t)
@@ -3749,6 +3760,7 @@ local function setup(seed,orders)
 end
 local g,ch,root,last,count,claim=setup(81)
 local f=g.add(sprite(1,0,0,255))
+f.stats[34]=15;f.stats[38]=19;f.stats[39]=17
 gift(f,'BGW20606')
 assert(claim(f,100)==true)
 g.BGSE_Act(f)
@@ -3803,8 +3815,9 @@ m.m_timedEffectList={{m_effectId=171,m_durationType=1,m_duration=15100,m_res=str
 assert(g2.BGSE_Hide(m,'mage','s1','improved')==true)
 g2.ticks=102
 assert(g2.BGSE_Hide(m,'mage','s1','improved')==false)
-local g3,ch3,_,last3,count3,claim3=setup(83)
+local g3,ch3,_,last3,count3,claim3=setup(80)
 local illithid=g3.add(sprite(1,0,0,255))
+illithid.stats[34]=20;illithid.stats[38]=21;illithid.stats[39]=21
 gift(illithid,'BGW40506')
 assert(claim3(illithid,100)==true)
 g3.BGSE_Act(illithid)
@@ -3821,7 +3834,7 @@ assert(g3.queued[#g3.queued].text=='SpellRES("BGW40506",Myself)' and count3('vei
 -- A thief with an innate invisibility hides by its skill.
 local g4,_,_,last4,_,claim4=setup(84)
 local t=g4.add(sprite(1,0,0,255))
-t.m_typeAI.m_Class=4;t.stats[135]=60;t.m_nModalState=0
+t.m_typeAI.m_Class=4;t.stats[135]=60;t.m_nModalState=0;t.stats[34]=15;t.stats[38]=19;t.stats[39]=17
 gift(t,'BGW20606')
 assert(claim4(t,100)==true)
 g4.BGSE_Act(t)
@@ -3840,6 +3853,7 @@ assert(g6.queued[#g6.queued].text=='SpellRES("BGW20606",Myself)' and last6('veil
 -- Invisible before its cast is queued (a friend's spell): skipped, no 'veil' row.
 local g7,ch7,_,last7,_,claim7=setup(87)
 local quick=g7.add(sprite(1,0,0,255))
+quick.stats[34]=15;quick.stats[38]=19;quick.stats[39]=17
 gift(quick,'BGW20606')
 assert(claim7(quick,100)==true)
 quick.state=0x10
@@ -3877,7 +3891,7 @@ nearRec.abilities[1].range=10
 records.TESTNEAR=nearRec
 local function setup(seed,stats)
     local w=world()
-    local m=w.add(sprite(1,0,0,255,stats and {stats=stats} or nil))
+    local m=w.add(sprite(1,0,0,255,{stats=stats or {[1]=40,[34]=20,[38]=21,[39]=21}}))
     learn(m,2,'TESTNEAR',3)
     w.add(sprite(11,410,0,2))
     local d=directors.new(w,{reader=reader})
@@ -4162,7 +4176,7 @@ local function scene(seed,wit)
     c:setSink(function(row) list[#list+1]=row end)
     runtime.install(w,{director=d,choice=c,version='test'})
     local m=w.add(sprite(1,0,0,255))
-    m.stats[2]=8
+    m.stats[2]=8;m.stats[34]=15;m.stats[38]=19;m.stats[39]=17
     local e=w.add(sturdy(armed(sprite(11,300,0,2),35,'TESTSWRD')))
     e.stats[38]=10
     local function lastOf(kind) for n=#list,1,-1 do if list[n].kind==kind then return list[n] end end end
@@ -4290,7 +4304,7 @@ local function scene(seed)
     c:setSink(function(row) list[#list+1]=row end)
     runtime.install(w,{director=d,choice=c,version='test'})
     local m=w.add(sprite(1,0,0,255))
-    m.stats[2]=8
+    m.stats[2]=8;m.stats[34]=15;m.stats[38]=19;m.stats[39]=17
     local e=w.add(sturdy(armed(sprite(11,300,0,2),35,'TESTSWRD')))
     e.stats[38]=10
     local function lastOf(kind) for n=#list,1,-1 do if list[n].kind==kind then return list[n] end end end

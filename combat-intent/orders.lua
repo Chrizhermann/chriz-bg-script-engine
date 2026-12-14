@@ -172,8 +172,12 @@ function M.check(o)
         elseif k=='opener' then
             if type(v)~='table' or #v==0 then return false,k end
             for i,s in pairs(v) do if type(i)~='number' or not step(s) then return false,k end end
-        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' then
+        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' then
             if not level(v) then return false,k end
+        elseif k=='wit' then
+            if v~='dull' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
+        elseif k=='witBonus' then
+            if not number(v) or v<-50 or v>50 then return false,k end
         elseif k=='companion' then
             if type(v)~='table' or not resref(v.weak) or not resref(v.strong) or not level(v.strongFrom) then return false,k end
             for f in pairs(v) do if f~='weak' and f~='strong' and f~='strongFrom' then return false,k end end
