@@ -10,9 +10,11 @@ local M={}
 
 M.DEACTIVATED_BIT=0x100
 M.DEAD_STATE_MASK=0xFC0
+M.TRIGGER_INFO=1
 M.TRIGGER_TRAVEL=2
 M.HOSTILE_MIN_EA=200
 M.CHARMED_PC_EA=254
+M.ANNOUNCE_COOLDOWN_TICKS=225
 
 local TICK_MENU=[[
 menu
@@ -57,11 +59,19 @@ local function normalizeLocks(raw)
     if type(raw)~='table' then return byArea end
     for area,names in pairs(raw) do
         if type(area)=='string' and area~='' and type(names)=='table' then
-            local want={}
-            for _,name in ipairs(names) do
-                if type(name)=='string' and name~='' then want[name:upper()]=true end
+            local want={type2={},type1={}}
+            for _,entry in ipairs(names) do
+                if type(entry)=='string' and entry~='' then
+                    want.type2[entry:upper()]=true
+                elseif type(entry)=='table' and type(entry.name)=='string' and entry.name~='' then
+                    if entry.type==M.TRIGGER_INFO then
+                        want.type1[entry.name:upper()]=true
+                    else
+                        want.type2[entry.name:upper()]=true
+                    end
+                end
             end
-            if next(want)~=nil then byArea[area:upper()]=want end
+            if next(want.type2)~=nil or next(want.type1)~=nil then byArea[area:upper()]=want end
         end
     end
     return byArea
@@ -146,9 +156,11 @@ local function collectTriggers(g,area,want)
                 local obj=getObj(id)
                 if obj and obj.m_objectType==trigType then
                     local trig=type(castObj)=='function' and castObj(obj) or obj
-                    if trig and trig.m_triggerType==M.TRIGGER_TRAVEL then
+                    if trig then
+                        local ttype=trig.m_triggerType
                         local name=readText(trig.m_scriptName)
-                        if want[name] then
+                        if (ttype==M.TRIGGER_TRAVEL and want.type2[name])
+                            or (ttype==M.TRIGGER_INFO and want.type1[name]) then
                             out[#out+1]={name=name,trig=trig}
                         end
                     end
@@ -344,19 +356,32 @@ function M.new(g,options)
         return false
     end
 
-    local function announce(speaker)
+    local lastAnnounceTick=nil
+    local lastAnnounceArea=nil
+    local announceCooldown=type(options.announceCooldown)=='number' and options.announceCooldown or M.ANNOUNCE_COOLDOWN_TICKS
+
+    local function announce(speaker,areaKey,tick)
         if hook.ini(g,'Shouts')==0 then return end
+        if announceCooldown>0 and tick~=nil and lastAnnounceTick~=nil and lastAnnounceArea==areaKey
+            and (tick-lastAnnounceTick)>=0 and (tick-lastAnnounceTick)<announceCooldown then
+            return
+        end
         local display=rawget(g,'EEex_Sprite_DisplayTextRef')
         if type(display)~='function' or not speaker then return end
         local refs=rawget(g,'BGSE_CALL_STRREFS')
         local strref=type(refs)=='table' and refs.arena_locked or nil
-        if type(strref)=='number' then pcall(display,speaker,strref,{overHead=true}) end
+        if type(strref)=='number' then
+            lastAnnounceTick=tick
+            lastAnnounceArea=areaKey
+            pcall(display,speaker,strref,{overHead=true})
+        end
     end
 
     local api={}
 
     function api:invalidate()
         lastArea,lastTick,lastFastMs=nil,nil,nil
+        lastAnnounceTick,lastAnnounceArea=nil,nil
         dirty,checkPending=true,true
         lastHostiles,lastCombat=nil,false
         if combatFile and type(combatFile.free)=='function' then
@@ -400,7 +425,8 @@ function M.new(g,options)
             return false
         end
 
-        local active=enabled and engineOn()
+        local extOwner=rawget(g,'_cebgArenaLockOwner')
+        local active=enabled and engineOn() and (extOwner==nil or extOwner==false or extOwner=='BGSE')
         local anyLocked=false
         for _,item in ipairs(items) do
             if getAreaVar(g,area,item.tag)~=0 then
@@ -444,7 +470,7 @@ function M.new(g,options)
                     counts.locked=counts.locked+1
                 end
             end
-            if newlyLocked>0 then announce(party[1]) end
+            if newlyLocked>0 then announce(party[1],key,tick) end
         end
         return false
     end
