@@ -88,3 +88,34 @@ Every piece of v1.0 and Phase 2 must clear three testing layers before tuning is
 1. **Host Logic, Installer & Mutation Gates:** Full suite (`powershell -NoProfile -File scripts/test.ps1 -Suite all`) and `tools/mutation_check.py` (zero survivors) covering archetype ceilings across 1–5, Easy/Normal retarget commitment and focus caps, 90-tick leader-loss shock + deputy takeover, silence blocking leader calls, and crowded vs. open Mage Plan B selection.
 2. **Diverse Multi-Scenario In-Game Quiet-Lab Matrix:** Batched live runs through `lab_quiet_run.py` and `bg_lab_slots.py` in disposable labs across all five difficulty settings and varied combat topologies — mindless oozes/golems/undead, wolf packs, ogre/troll brutes, single-boss bandit camps, multi-caster elite squads (Drasus gate, Iron Throne, Sarevok), cramped indoor chokepoints, and open wilderness maps — auditing decision logs for zero priority ping-pong, clean action commitment, and a distinct feel on each tier.
 3. **Full Area/Encounter Coverage, Personal Playtesting & Community Playtesting:** Once BGSE's parallel area and encounter design pass covers all fights, validate pacing and fun first in Christopher's own playtests and then through community playtest feedback (using the optional playtest recorder `REC-01` where helpful), iterating tuning knobs from real player runs.
+
+## 7. Live 5-Difficulty Quiet-Lab Verification (2026-12-15)
+
+Batched live verification ran on `main` (`df4004b`) in the disposable no-SR EET tour quiet lab (`lab_quiet_run.py` / `bg_lab_slots.py`, hidden muted window, `max_job_audio_peak == 0.0`, `tripped == false`, `0` Lua errors across all subsystems), setting `Infinity_ChangeOption(12, level, 8)` and `No Difficulty Based Damage Increase` (`Infinity_ChangeOption(64, 1, 8)`) after every baseline load and confirming `m_nDifficultyLevel` + `noDamageIncrease == 1` in every phase:
+
+### 7.1 Bandit Tent (`BG1901`) & Drasus Gate (`BG1800`) Difficulty Matrix (`own` mode, `tact` party)
+
+| Encounter | Tier | `m_nDifficultyLevel` | Fight (s) | Foe HP Lost | Party HP Lost | Party Deaths | Key Enemy Wit / Tactics Observations |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Bandit Tent (`tent`) | Easy (`1`) | `1` (`no2x=1`) | `10.4` | `54` (`VENKT` slain) | `147` | `2` | `BRITIK` (`low`) scaled down to `dull` (`18`, `tactics=0`); `VENKT` (`caster`) `normal` (`54`, `tactics=0.28`); bandits `27` (`0.16`); no opening potions |
+| Bandit Tent (`tent`) | Normal (`2`) | `2` (`no2x=1`) | `11.0` | `20` | `175` | `4` | `BRITIK` `normal` (`25`, `0.15`); `VENKT` `clever` (`61`, `0.31`); bandits `34` (`0.19`); `POTN12` + `SPWI211` / `SPWI118` |
+| Bandit Tent (`tent`) | Core (`3`) | `3` (`no2x=1`) | `9.7` | `25` | `201` | `4` | `BRITIK` `normal` (`32`, `0.24`); `VENKT` `clever` (`68`, `0.45`); `RAEMON`/bandits `41` (`0.29`); `3` leader calls (`focus` / `reserve`) |
+| Bandit Tent (`tent`) | Hard (`4`) | `4` (`no2x=1`) | `10.9` | `20` | `214` | `4` | `BRITIK` capped at Core (`32`, `0.24`); `VENKT` `clever` (`75`, `0.75`); `RAEMON` `46` (`0.49`); `SPWI309` opener + `kite`; `4` leader calls |
+| Bandit Tent (`tent`) | Insane (`5`) | `5` (`no2x=1`) | `9.7` | `30` | `213` | `4` | `BRITIK` capped at Core (`32`, `0.24`); `VENKT` `clever` (`82`, `0.82`); `RAEMON` `51` (`0.54`); `SPWI309` opener-step + `kite`; `5` leader calls |
+| Drasus (`drasus`) | Easy (`1`) | `1` (`no2x=1`) | `16.9` | `0` | `163` | `2` | `GENTHO` `normal` (`32`, `0.18`); `KYSUS` `60` / `REZDAN` `58` (`clever`, `0.31`/`0.30`); `5` leader calls |
+| Drasus (`drasus`) | Core (`3`) | `3` (`no2x=1`) | `8.7` | `0` | `79` | `1` | `DRASUS`/`GENTHO` `46` (`0.32`); `KYSUS` `74` / `REZDAN` `72` (`0.48`/`0.47`); `POTN04` + `POTN14` + `DW#MS0` + `SPWI508` / `SPWI312` |
+| Drasus (`drasus`) | Hard (`4`) | `4` (`no2x=1`) | `6.1` | `0` | `79` | `1` | `DRASUS`/`GENTHO` `51` (`0.54`); `KYSUS` `82` / `REZDAN` `79` (`0.82`/`0.79`); `SPWI312` + `SPWI508` + `POTN14` opener-steps; `6` leader calls |
+| Drasus (`drasus`) | Insane (`5`) | `5` (`no2x=1`) | `6.7` | `0` | `80` | `1` | `DRASUS`/`GENTHO` `clever` (`57`, `0.59`); `KYSUS` `89` / `REZDAN` `87` (`0.88`/`0.86`); `SPWI508` + `SPWI312` + `POTN14` opener-steps; `6` leader calls |
+
+### 7.2 Archetype Ceilings, Leader Confusion/Takeover & Phase 2 Sensor Probes
+
+- **Mindless invariant (`JELLOC` across `1, 3, 5`):** Identical across Easy, Core, and Insane (`step = dull`, `score = 8`, `group = mindless`, `painless = true`, `tactics = 0`).
+- **Feral & low archetype downward-scaling + Core ceiling (`WOLFCH`, `GNOLLD` across `1, 3, 5`):**
+  - `WOLFCH` (`feral`): Easy (`1`) `dull` (`score = 2`, `tactics = 0`) vs Core (`3`) `dull` (`score = 16`, `tactics = 0`) vs Insane (`5`) capped at Core (`score = 16`, `tactics = 0`).
+  - `GNOLLD` (`low`): Easy (`1`) `dull` (`score = 18`, `tactics = 0`, committed on PC at `141953141` even after distracting `IMOEN` spawned) vs Core (`3`) `normal` (`score = 32`, `tactics = 0.236`) vs Insane (`5`) capped at Core (`score = 32`, `tactics = 0.236`).
+  - `MAGE18A` (`average`): scaled cleanly across all three tiers (`56` / `0.291` on Easy -> `70` / `0.460` on Core -> `84` / `0.835` on Insane).
+- **Leader silence & leader loss (`Core = 3`, `KYSUS` / `REZDAN` / `GENTHO` / `BRITIK`):**
+  - **Leader silence (`opcode 38` on settled leader `KYSUS` at tick `31552`):** triggered `leader-confusion` at tick `31556` with `confusedUntil = 31646` (exact `90` ticks, `leaderActive = false` at tick `31558`), followed by deputy takeover by `REZDAN` (`leaderActive = true` at tick `31655`).
+  - **Leader death (`opcode 13` on active leader `REZDAN` at tick `31552`):** triggered `leader-confusion` at tick `31728` with `confusedUntil = 31818` (exact `90` ticks, `leaderActive = false` at tick `31729`), followed by deputy takeover by `KYSUS` (`leaderActive = true` at tick `31827`, emitting `ldr_dep_1`).
+- **Phase 2 sensors & runtime state (`BGSE.inspect()`):** Confirmed `tactics` config active (`decoySense`, `antiCast`, `chokepoint`, `crisisPlanB`, `tacticalPacing`, `leaderCalls`, `reactiveProjectiles`, `reactiveBurstCounters`, `leaderSpacing` all `true`), live in-flight `CProjectileArea` tracking (`HOLD` & `SMLLARNC` with `m_bReachedDestination == 0`), and `0` Lua errors (`lastError`, `markError`, `guardError`, `weaponError`, `wardError`, `zoneError`, `witError`, `orderError`, `tableError`, `director.lastError` all `false`).
+- **Baseline cleanliness:** Both quiet-lab runs uninstalled cleanly (`uninstall_exit = 0`), restored `5263` scripts and `9309` creatures byte-for-byte (`clean = true`), preserved the lab `WeiDU.log` hash, and left zero test leftovers in the profile or game directory.
