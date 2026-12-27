@@ -9,6 +9,11 @@ local M={}
 -- preference, not "always"): an attack on the protagonist counts this much more.
 M.LIGHT=0.25
 
+local dukes={target={'BELT','LIIA'},bonus=M.LIGHT}
+local harmony={{cast='SPPR406',spend='SPPR406',from=4},{cast='SPPR108',spend='SPPR108',from=4},
+    {cast='SPPR601',spend='SPPR601',from=5}}
+local rage={'C0BER#00','SPCL321'}
+
 -- Orders by creature file, the resref in capitals.
 M.ORDERS={
     -- Tarnesh, Friendly Arm Inn: hired to kill the protagonist (2026-11-03).
@@ -124,6 +129,33 @@ M.ORDERS={
         sequencers={minor={'SPWI215','SPWI224'},sequencer={'SPWI312','SPWI224','SPWI412'}},sequencerFrom=4,
         opener={{'SPWI613','SPWI609'}},openerFrom=3},
     BGSESTLK={guard=false,call='silent'},
+    -- Coronation. Only the three swordsmen hunt the dukes. Anyone in the way is fair game.
+    ['DW#HDP7']=dukes,['DW#HDP71']=dukes,['DW#HDP72']=dukes,
+    GDOPP7=dukes,GDOPP71=dukes,GDOPP72=dukes,
+    -- Undercity. Shaldrissa spends a live round on Haste, even on Insane. Her optional
+    -- counter takes a round of its own. Summon the servant on contact, on Wudei's combat side.
+    RAHVIN={leader=true,stacks={AROW07={0,0,1,1,2}}},
+    CARSTO={stacks={AROW06={0,0,0,2,2}}},
+    SHALDR={deputy=true,prepSkip={'SPWI305'},
+        contingency={spell='SPWI408',condition='ward-broken'},contingencyFrom=4,
+        sequencers={minor={'SPWI224','SPWI211'}},
+        opener={{reveal='SPWI609',dispel='SPWI302',from=4},'SPWI305','BGSE#MS'}},
+    WUDEI={deputy=true,prepSkip={'SPPR406','SPPR108','SPPR601'},prebuff=harmony,prebuffFrom=4},
+    HASEO={opener={'POTN09','SPCL144'},openerFrom=4,meleeAbility='SPCL144'},
+    -- Temple of Bhaal. The belt and quivers are real inventory, scaled once per sprite.
+    SAREVO={leader=true,wit='mastermind',witFrom=5,priorWit='clever',battleBelt=true,
+        opener={'POTN14'},openerFrom=3,
+        stacks={POTN14={0,0,2,3,5},POTN41={0,0,1,1,2},POTN45={0,0,1,1,1},
+            POTN34={0,0,1,1,1},POTN35={0,0,0,1,1},POTN52={2,2,3,4,5}}},
+    GALDOR={deputy=true,contingency=false,sequencers={minor={'SPWI212','SPWI201'}},
+        opener={{'SPWI305','SPWI302','SPWI508'}},openerFrom=3,
+        stacks={AROW07={0,0,1,2,2},POTN11={0,0,0,1,1},POTN34={0,0,0,1,1}}},
+    SEMAJ={deputy=true,contingency={spell='SPWI408',condition='hp50',insaneCondition='ward-broken'},
+        contingencyFrom=4,sequencers={minor={'SPWI215','SPWI224'}},scrolls=true,scrollsFrom=4,
+        opener={'BGSE#MS',{'SPWI624','SPWI504','SPWI423'}},openerFrom=4,
+        stacks={POTN11={0,0,0,1,1},SCRL2G={0,0,0,1,1},SCRL5I={0,0,0,0,1}}},
+    TAZOK2={opener={'POTN14',rage},openerFrom=4,meleeAbility=rage,stacks={POTN14={0,0,1,2,2}}},
+    ['DW#DIARM']={stacks={AROW07={0,0,1,2,2},POTN14={0,0,1,2,2},POTN11={0,0,0,1,1}}},
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,

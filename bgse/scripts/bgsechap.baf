@@ -1,0 +1,7 @@
+// Explicitly placed after this encounter's story duties, before ordinary combat.
+IF
+  EEex_LuaTrigger("return BGSE_Claim and BGSE_Claim(EEex_LuaTrigger_Object,'auto','%bgse_entry%') or false")
+THEN
+  RESPONSE #100
+    EEex_LuaAction("if BGSE_Act then BGSE_Act(EEex_LuaAction_Object) end")
+END

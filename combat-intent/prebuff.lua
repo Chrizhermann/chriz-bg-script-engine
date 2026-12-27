@@ -11,6 +11,7 @@
 -- such as four-round weapon immunities) stay in the spellbook for live combat.
 -- Plain values only; nothing here touches the engine.
 local targeting=require('combat-intent.targeting')
+local talk=require('combat-intent.talk')
 local M={}
 
 M.CONFIG={
@@ -198,6 +199,9 @@ local function reservedByOrders(orders,resref,diff)
         for _,step in ipairs(orders.opener) do
             if type(step)=='string' and named(resref,step) then need=1;break end
             if type(step)=='table' then
+                if step.reveal and diff>=step.from and (named(resref,step.reveal) or named(resref,step.dispel)) then
+                    need=1;break
+                end
                 local hit=false
                 for _,entry in ipairs(step) do
                     if type(entry)=='string' and named(resref,entry) then hit=true;break end
@@ -212,7 +216,7 @@ local function reservedByOrders(orders,resref,diff)
         if type(list)=='table' and (not number(from) or diff>=from) then
             local c=0
             for _,e in ipairs(list) do
-                if type(e)=='table' and type(e.spend)=='string' and named(resref,e.spend) then c=c+1 end
+                if type(e)=='table' and talk.available(e,diff) and named(resref,e.spend) then c=c+1 end
             end
             if c>extraCount then extraCount=c end
         end

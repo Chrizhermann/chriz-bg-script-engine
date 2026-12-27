@@ -1,0 +1,12 @@
+// Both inventories are real even if Rahvin never gets a word out.
+IF
+  Exists("%bgse_archer%")
+  !Dead("%bgse_archer%")
+  NextTriggerObject("%bgse_archer%")
+  Global("BGSE_STACKS","LOCALS",0)
+  EEex_LuaTrigger("return BGSE_ScaleItems and BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    ActionOverride("%bgse_archer%",EEex_LuaAction("BGSE_ScaleItems(EEex_GameObject_Get(EEex_LuaAction_Object.m_id))"))
+    Continue()
+END

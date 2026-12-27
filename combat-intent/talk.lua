@@ -16,6 +16,11 @@ local M={}
 -- The longest a talk waits for the preparation, in game ticks (15 a second): it never stays stuck.
 M.TIMEOUT=120
 
+-- The same gate applies to the preview, slot reservation and actual delivery.
+function M.available(entry,difficulty)
+    return type(entry)~='table' or entry.from==nil or (difficulty or 0)>=entry.from
+end
+
 local function number(v) return type(v)=='number' and v==v and v>-math.huge and v<math.huge end
 
 local function copy(state,changes)

@@ -83,6 +83,13 @@ hit(target({fx(218,'SKINS'),fx(328,'BARRIER',0,4096,1,722)}),'BARRIER')
 hit(target({fx(218,'SKINS'),fx(101,'IMMUNE',1,9,0,58)}))
 hit(target({fx(218,'SKINS')},{fx(101,'IMMUNE',1,2,0,58)}))
 hit(target({fx(101,'SCREEN',1,4096,0,58),fx(218,'SKINS')},{fx(101,'IMMUNE',1,2,0,58)}))
+do
+    local chosen,prio,blocked=arrow.outermost({
+        {opcode=218,source='SKINS',timed=true},
+        {opcode=101,p2=58,source='IMMUNE',equipped=true},
+    })
+    assert(chosen==nil and prio==nil and blocked==true)
+end
 local screened=target({fx(218,'SKINS')})
 screened.screen=true
 hit(screened)

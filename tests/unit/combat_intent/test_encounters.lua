@@ -14,7 +14,7 @@ for resref,o in pairs(encounters.ORDERS) do
     assert(orders.check(o),resref)
     count=count+1
 end
-assert(count==43)
+assert(count==59)
 for _,resref in ipairs({'TARNES','KARLAT','NEIRA','LAMALH','ZEELA','TELKA','MANEIR','MOLKAR','DRAKAR','HALACA','MORVIN'}) do
     local o=encounters.ORDERS[resref]
     assert(o.target=='protagonist' and o.bonus==encounters.LIGHT and not o.always,resref)
@@ -152,6 +152,9 @@ assert(table.concat(nest.opener[1],',')=='SPWI412,SPWI215,SPWI312' and nest.open
 assert(locks.BG5506==nil and locks.BG0125[1]=='DOOR0123' and locks.AR0125[1]=='DOOR0123')
 require('tests.unit.combat_intent.test_dispel_arrow')
 require('tests.unit.combat_intent.test_encounter_mechanics')
+assert(require('tests.unit.combat_intent.test_chapter7_orders'))
+assert(require('tests.unit.combat_intent.test_detonation'))
+assert(require('tests.unit.combat_intent.test_temple'))
 -- BOSS-04 uses only the private bounty hunters and post-change forms.
 assert(not o.OGREMA and not o.DOPPGR and not o.DOPPLE and not o.GORION3)
 local function list(actual,expected) assert(table.concat(actual,',')==expected,expected) end

@@ -664,4 +664,258 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
   END ELSE BEGIN
     PRINT ~BGSE encounter: the Undercellar stalker needs %bgse_bg1%0112.BCS and STALKE.CRE~
   END
+
+  // 32. The shared urban help script precedes the dukes' and guards' own scripts.
+  // In EET the unsuffixed SAREVOK script belongs to BG2.
+  OUTER_SPRINT bgse_sar ~sarevok_~
+  ACTION_IF GAME_IS ~bgee~ BEGIN OUTER_SPRINT bgse_sar ~sarevok~ END
+  ACTION_FOR_EACH bgse_entry IN ~belt~ ~liia~ ~flam10~ ~dw#urbhl~ ~%bgse_sar%~ BEGIN
+    ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_entry%.bcs~ BEGIN
+      OUTER_SPRINT bgse_role ~palace~
+      OUTER_SPRINT bgse_palace_actor ~~
+      ACTION_IF ~%bgse_entry%~ STRING_EQUAL ~%bgse_sar%~ BEGIN
+        OUTER_SPRINT bgse_role ~sarevok~
+        OUTER_SPRINT bgse_palace_actor ~Allegiance(Myself,NEUTRAL)~
+      END
+      COPY_EXISTING ~%bgse_entry%.bcs~ ~override~
+        LPF bgse_chapter7_guards STR_VAR role = EVAL ~%bgse_role%~ prefix = EVAL ~%bgse_bg1%~ END
+      ACTION_IF ~%bgse_entry%~ STRING_EQUAL ~dw#urbhl~ BEGIN
+        OUTER_SPRINT bgse_palace_actor ~OR(3) Name("FlamingFist10",Myself) Name("Belt",Myself) Name("Liia",Myself)~
+      END ELSE BEGIN
+        // Register our own hook so the general installer cannot prepend one over the
+        // coronation or over Sarevok's opening dialogue and three-second backup timer.
+        ACTION_IF ~%bgse_role%~ STRING_EQUAL ~sarevok~ BEGIN
+          EXTEND_BOTTOM ~%bgse_entry%.bcs~ ~bgse/scripts/bgsechap.baf~ EVALUATE_BUFFER
+        END ELSE BEGIN
+          EXTEND_TOP ~%bgse_entry%.bcs~ ~bgse/scripts/bgsechap.baf~ EVALUATE_BUFFER
+        END
+        OUTER_TEXT_SPRINT bgse_registry ~%bgse_registry%  ['%bgse_entry%']='auto',%LNL%~
+      END
+      EXTEND_TOP ~%bgse_entry%.bcs~ ~bgse/scripts/bgse0108.baf~ EVALUATE_BUFFER
+    END
+  END
+
+  // 33. Carston's death variable has a final N, his creature file does not.
+  ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_bg1%0123.bcs~ BEGIN
+    ACTION_FOR_EACH bgse_archer IN ~rahvin~ ~carston~ BEGIN
+      EXTEND_TOP ~%bgse_bg1%0123.bcs~ ~bgse/scripts/bgse0123.baf~ EVALUATE_BUFFER
+    END
+  END
+
+  // 35. Keep the entrance, death variables and campaign transition in the game's hands.
+  LAF bgse_disarm_temple_traps STR_VAR area = EVAL ~%bgse_bg1%0125~ END
+  ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_bg1%0125.are~ OR FILE_EXISTS_IN_GAME ~%bgse_bg1%0125.bcs~
+      OR FILE_EXISTS_IN_GAME ~sarevo.cre~ BEGIN
+    LAF bgse_temple_powers END
+  END
+  ACTION_FOR_EACH bgse_entry IN ~dw#angel~ ~dw#semaj~ ~dw#diarm~ ~dw#tazok~ BEGIN
+    ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_entry%.bcs~ BEGIN
+      COPY_EXISTING ~%bgse_entry%.bcs~ ~override~
+        LPF bgse_chapter7_guards STR_VAR role = ~champion~ END
+      ACTION_IF ~%bgse_entry%~ STRING_EQUAL ~dw#diarm~ BEGIN
+        // Wait for the fight and use SCRL07 first. The auto hook resolves the
+        // lower ranged script's family, without the old Attack([PC]) taking over.
+        EXTEND_BOTTOM ~%bgse_entry%.bcs~ ~bgse/scripts/bgsechap.baf~ EVALUATE_BUFFER
+        OUTER_TEXT_SPRINT bgse_registry ~%bgse_registry%  ['%bgse_entry%']='auto',%LNL%~
+      END ELSE ACTION_IF ~%bgse_entry%~ STRING_EQUAL ~dw#semaj~ BEGIN
+        OUTER_SPRINT bgse_arrival ~~
+        ACTION_IF FILE_EXISTS_IN_GAME ~spdimndr.bam~ OR FILE_EXISTS_IN_GAME ~spdimndr.vvc~ BEGIN
+          OUTER_SPRINT bgse_arrival ~CreateVisualEffectObject("SPDIMNDR",Myself)~
+        END
+        EXTEND_TOP ~%bgse_entry%.bcs~ ~bgse/scripts/bgseflnk.baf~ EVALUATE_BUFFER
+      END
+    END
+  END
+  ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_bg1%0125.bcs~ BEGIN
+    // Without a fourth champion there must never be an unbreakable fourth bond.
+    OUTER_SPRINT bgse_four ~false~
+    ACTION_IF FILE_EXISTS_IN_GAME ~dw#diarm.cre~ BEGIN OUTER_SPRINT bgse_four ~true~ END
+    OUTER_SPRINT bgse_surge ~false~
+    ACTION_IF FILE_EXISTS_IN_GAME ~spunholy.vvc~ BEGIN OUTER_SPRINT bgse_surge ~true~ END
+    OUTER_SET bgse_chosen = RESOLVE_STR_REF (~All blood returns to Bhaal — now face His chosen!~)
+    OUTER_SET bgse_execute = RESOLVE_STR_REF (~Your strength is spent — your blood completes the ritual!~)
+    OUTER_SET bgse_yield = RESOLVE_STR_REF (~For... Bhaal...~)
+    OUTER_SET bgse_wait = RESOLVE_STR_REF (~My lord— wait—!~)
+    OUTER_SET bgse_scent = RESOLVE_STR_REF (~I smell your fear in my father's house!~)
+    EXTEND_TOP ~%bgse_bg1%0125.bcs~ ~bgse/scripts/bgse0125.baf~ EVALUATE_BUFFER
+    ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_sar%.bcs~ BEGIN
+      EXTEND_TOP ~%bgse_sar%.bcs~ ~bgse/scripts/bgsehit.baf~ EVALUATE_BUFFER
+    END
+  END
+END
+
+// BOSS-05. These are the BG1 creatures in both campaigns. Preserve the BG2
+// namesakes in standalone BG2:EE.
+ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
+  // 32. Immunity to Confusion, not Cast Spell at Point. Preserve other immunities.
+  ACTION_FOR_EACH duke IN belt liia BEGIN
+    ACTION_IF FILE_EXISTS_IN_GAME ~%duke%.cre~ BEGIN
+      COPY_EXISTING ~%duke%.cre~ ~override~
+        LPF DELETE_EFFECT INT_VAR match_opcode = 101 match_parameter2 = 148 silent = 1 END
+        LPF DELETE_EFFECT INT_VAR match_opcode = 101 match_parameter2 = 128 silent = 1 END
+        LPF bgse_encounter_effect INT_VAR opcode = 101 parameter2 = 128 END
+      OUTER_SET bgse_designed += 1
+    END
+  END
+
+  // 33. The quivers contain the maximum stacks. BGSE_ScaleItems trims them
+  // once, before the party can speak to Rahvin or attack his company.
+  LAF bgse_encounter INT_VAR class = 2 level = 11
+    STR_VAR cre = ~rahvin~ talk = ~RAHVIN>BGSERAHV~
+            remove_items = ~BOW03 AROW02 AROW01 AROW04 AROW07 AROW06 AROW10 AROW11 POTN09 POTN52~
+            carries = ~POTN09 POTN52~
+            slots = ~QUIVER1:AROW07:2 QUIVER2:AROW06:2 QUIVER3:AROW10:10 QUIVER4:AROW11:20~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter INT_VAR class = 2 level = 9
+    STR_VAR cre = ~carsto~
+            remove_items = ~BOW03 AROW02 AROW01 AROW06 AROW04 AROW10 AROW11 AROW08 AROW09 AROW05~
+            slots = ~QUIVER1:AROW08:10 QUIVER2:AROW09:10 QUIVER3:AROW05:10 QUIVER4:AROW06:2~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter
+    STR_VAR cre = ~shaldr~ remove_items = ~BULL02 BULL03 LEAT02 SLNG02~
+            remove_spells = ~DW#MS8 DW#MS14~ innates = ~DW#MS4~
+    RET bgse_changed END
+  ACTION_IF FILE_EXISTS_IN_GAME ~shaldr.cre~ BEGIN
+    COPY_EXISTING ~shaldr.cre~ ~override~
+      LPF bgse_chapter7_wizard INT_VAR level = 13 kit = 0x1000
+        STR_VAR cre = ~shaldr~
+                book = ~wizard1=SPWI118,SPWI119,SPWI119,SPWI112,SPWI112,SPWI114
+                        wizard2=SPWI224,SPWI211,SPWI205,SPWI212,SPWI212,SPWI219
+                        wizard3=SPWI305,SPWI312,SPWI313,SPWI311,SPWI302,SPWI302
+                        wizard4=SPWI402,SPWI414,SPWI406,SPWI419,SPWI408
+                        wizard5=SPWI501,SPWI508,SPWI506,SPWI522,SPWI513
+                        wizard6=SPWI609,SPWI626,SPWI611~
+      END
+    OUTER_SET bgse_designed += 1
+  END
+  LAF bgse_encounter INT_VAR class = 3 level = 12 wis = 17
+    STR_VAR cre = ~wudei~ remove_items = ~LEAT01~
+            book = ~priest1=SPPR113,SPPR109,SPPR111,SPPR108,SPPR101,SPPR101
+                    priest2=SPPR208,SPPR211,SPPR208,SPPR211,SPPR203
+                    priest3=SPPR314,SPPR323,SPPR318,SPPR317,SPPR308
+                    priest4=SPPR416,SPPR403,SPPR406
+                    priest5=SPPR512,SPPR518 priest6=SPPR601,SPPR603~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  OUTER_SPRINT bgse_broken_kai ~~
+  ACTION_FOR_EACH innate IN C0KN#S1 C0KN#S2 BEGIN
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~%innate%.spl~ BEGIN
+      OUTER_SPRINT bgse_broken_kai ~%bgse_broken_kai% %innate%~
+    END
+  END
+  LAF bgse_encounter INT_VAR class = 2 level = 11
+    STR_VAR cre = ~haseo~ remove_items = ~PLAT01 SHLD13A HELM01 SW1H04 POTN09~
+            slots = ~SHIELD:SW1H04 QUICK1:POTN09:1~
+            remove_spells = EVAL ~%bgse_broken_kai%~ innates = ~SPCL144 SPCL144 SPCL144~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~haseo.cre~ BEGIN
+    COPY_EXISTING ~haseo.cre~ ~override~
+      WRITE_LONG 0x244 0x40030000
+  END
+
+  // 35. No random potion draws or undroppable substitutes. Leave the first
+  // pack slots free for existing loot. The ambushers start veiled once, without
+  // an equipped source of invisibility that can come back on re-equipping.
+  ACTION_FOR_EACH champion IN sarevo galdor semaj tazok2 dw#diarm BEGIN
+    ACTION_IF FILE_EXISTS_IN_GAME ~%champion%.cre~ BEGIN
+      COPY_EXISTING ~%champion%.cre~ ~override~
+        LPF bgse_temple_supplies END
+        PATCH_MATCH ~%champion%~ WITH
+          ~galdor~ ~semaj~ ~tazok2~ BEGIN
+            REMOVE_CRE_ITEM ~MAGE01~
+            LPF bgse_encounter_veil END
+          END
+          DEFAULT
+        END
+      BUT_ONLY
+    END
+  END
+  LAF bgse_encounter INT_VAR class = 2 level = 15
+    STR_VAR cre = ~sarevo~
+            remove_items = ~MAGE06 DW#SARR1 DW#SARR2 DW#SARR3 DW#SARR4 RING07 MONHP1 MINHP1 SAREVO SW2H05 POTN14 POTN41 POTN45 POTN34 POTN35 POTN52~
+            slots = ~LRING:RING07 WEAPON1:SW2H05 QUICK1:POTN14:5 QUICK2:POTN41:2 QUICK3:POTN52:5
+                     INV14:POTN45:1 INV15:POTN34:1 INV16:POTN35:1~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~sarevo.cre~ BEGIN
+    COPY_EXISTING ~sarevo.cre~ ~override~
+      WRITE_LONG 0x18 1750000
+      WRITE_LONG 0x28 0x6404
+      LPF bgse_sarevok_proficiencies END
+      // All ten resistances, MR, regeneration and the HP floor belong to the bonds.
+      FOR (at = 0x59; at <= 0x63; ++at) BEGIN WRITE_BYTE at 0 END
+      PATCH_FOR_EACH op IN 27 28 29 30 84 85 86 87 88 89 98 166 208 BEGIN
+        LPF DELETE_EFFECT INT_VAR match_opcode = op silent = 1 END
+      END
+  END
+
+  OUTER_SPRINT bgse_ice ~AROW09~
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~arow09.itm~ BEGIN OUTER_SPRINT bgse_ice ~AROW16~ END
+  LAF bgse_encounter
+    STR_VAR cre = ~galdor~
+            remove_items = ~MAGE06 MAGEAMUL WAND07 DW#ANGAR AROW07 AROW05 AROW09 AROW16 POTN11 POTN34 POTN52~
+            remove_spells = ~SPWI613 SPWI611 SPWI711~
+            slots = EVAL ~QUIVER1:AROW07:2 QUIVER2:AROW05:20 QUIVER3:%bgse_ice%:20
+                          INV14:POTN11:1 INV15:POTN34:1 INV16:POTN52:2~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~galdor.cre~ BEGIN
+    COPY_EXISTING ~galdor.cre~ ~override~
+      LPF bgse_chapter7_wizard INT_VAR level = 11 fighter = 10 xp = 1150000 bonus = 10
+        STR_VAR cre = ~galdor~
+                book = ~wizard1=SPWI114,SPWI112,SPWI118,SPWI104
+                        wizard2=SPWI212,SPWI212,SPWI201,SPWI203,SPWI224
+                        wizard3=SPWI305,SPWI312,SPWI322,SPWI302
+                        wizard4=SPWI408,SPWI406,SPWI411,SPWI402
+                        wizard5=SPWI508,SPWI503,SPWI522~
+      END
+  END
+
+  LAF bgse_encounter
+    STR_VAR cre = ~semaj~ remove_items = ~DART01 POTN08 POTN11 POTN52 SCRL2G SCRL5I~
+            remove_spells = ~SPWI516 SPWI521 SPWI621~ innates = ~DW#MS11~
+            slots = ~QUICK1:SCRL2G:1 QUICK2:SCRL5I:1 INV15:POTN11:1 INV16:POTN52:2~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~semaj.cre~ BEGIN
+    // Future per-run alternatives to Nishruu: Carrion Summons (SPWI623), Wyvern Call (SPWI619).
+    COPY_EXISTING ~semaj.cre~ ~override~
+      LPF bgse_chapter7_wizard INT_VAR level = 12 kit = 0x80 xp = 750000 bonus = 2
+        STR_VAR cre = ~semaj~
+                book = ~wizard1=SPWI114,SPWI112,SPWI112,SPWI118,SPWI118
+                        wizard2=SPWI215,SPWI224,SPWI224,SPWI212,SPWI212,SPWI219
+                        wizard3=SPWI312,SPWI311,SPWI321,SPWI302,SPWI309
+                        wizard4=SPWI408,SPWI406,SPWI423,SPWI407,SPWI412
+                        wizard5=SPWI504,SPWI505,SPWI522,SPWI513,SPWI513
+                        wizard6=SPWI611,SPWI624~
+      END
+  END
+
+  OUTER_SPRINT bgse_enrage ~C0BER#00~
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~c0ber#00.spl~ BEGIN OUTER_SPRINT bgse_enrage ~SPCL321~ END
+  LAF bgse_encounter INT_VAR class = 2 level = 11
+    STR_VAR cre = ~tazok2~
+            remove_items = ~PLAT01 PLAT02 SW2H01 SW1H04 POTN14 POTN09 POTN44 POTN18 POTN45 POTN52~
+            slots = ~ARMOR:PLAT02 QUICK1:POTN44:1 QUICK2:POTN14:2 INV13:POTN09:1 INV14:POTN18:1 INV15:POTN45:1 INV16:POTN52:2~
+            carries = ~MISC38~ remove_spells = ~C0BER#00 SPCL321~
+            innates = EVAL ~%bgse_enrage% %bgse_enrage% %bgse_enrage%~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~tazok2.cre~ BEGIN
+    COPY_EXISTING ~tazok2.cre~ ~override~
+      WRITE_LONG 0x244 0x40010000
+  END
+  OUTER_SPRINT bgse_diarmid_script ~~
+  ACTION_IF FILE_EXISTS_IN_GAME ~dw2rs2ge.bcs~ BEGIN OUTER_SPRINT bgse_diarmid_script ~DW2RS2GE~ END
+  LAF bgse_encounter INT_VAR class = 2 level = 11
+    STR_VAR cre = ~dw#diarm~
+            default = EVAL ~%bgse_diarmid_script%~
+            remove_items = ~DW#DIAAR DW#DIARM AROW07 AROW05 AROW04 POTN14 POTN09 POTN11 POTN52 SCRL07~
+            slots = ~QUIVER1:AROW07:2 QUIVER2:AROW05:20 QUIVER3:AROW04:30
+                     QUICK1:SCRL07:1 INV13:POTN14:2 INV14:POTN09:1 INV15:POTN11:1 INV16:POTN52:3~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
 END

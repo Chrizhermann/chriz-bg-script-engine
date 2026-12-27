@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from tools import build_runtime, hook_rule
-from tools.ie_resources import parse_cre, parse_itm, parse_spl
+from tools.ie_resources import parse_cre, parse_eff, parse_itm, parse_spl
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / 'tests/fixtures/hook'
@@ -123,6 +123,10 @@ TRIGGER = """IDS V1.0
 0x401C Difficulty(I:Amount*Difflev)
 0x401D Dead(S:Name*)
 0x401E NearLocation(O:Object*,I:PointX*,I:PointY*,I:Range*)
+0x401F AreaCheck(S:ResRef*)
+0x4020 StateCheck(O:Object*,I:State*State)
+0x4021 Name(S:Name*,O:Object*)
+0x4022 HitBy(O:Object*,I:DamageType*)
 0x40E0 NextTriggerObject(O:Object*)
 0x4089 OR(I:OrCount*)
 """
@@ -187,7 +191,8 @@ ACTION = """IDS V1.0
 57 StartDialog(S:DialogFile*,O:Target*)
 """
 IDS = {
-    'OBJECT': ('IDS V1.0\n0 Nothing\n1 Myself\n12 NearestEnemyOf\n18 LastSeenBy\n20 LastHeardBy\n21 Player1\n22 Player2\n'
+    'STATE': 'IDS V1.0\n0x80000000 STATE_CONFUSED\n0x2000 STATE_CHARMED\n0xfc0 STATE_REALLY_DEAD\n',
+    'OBJECT': ('IDS V1.0\n0 Nothing\n1 Myself\n10 LastAttackerOf\n12 NearestEnemyOf\n18 LastSeenBy\n20 LastHeardBy\n21 Player1\n22 Player2\n'
                '14 Nearest\n23 Player3\n24 Player4\n25 Player5\n26 Player6\n40 NearestDoor\n'),
     'DIFFLEV': 'IDS V1.0\n1 EASIEST\n2 EASY\n3 NORMAL\n4 HARD\n5 HARDEST\n',
     'DIR': 'IDS V1.0\n0 S\n5 NW\n',
@@ -231,7 +236,7 @@ def _tlk_text(data: bytes, index: int) -> str:
     count, start = struct.unpack_from('<II', data, 0x0A)
     assert 0 <= index < count, (index, count)
     offset, length = struct.unpack_from('<II', data, 0x12 + 0x1A * index + 0x12)
-    return data[start + offset:start + offset + length].decode('ascii')
+    return data[start + offset:start + offset + length].decode('utf-8')
 
 
 def _spl(spell_type: int, name: int = 0xFFFFFFFF, description: int = 0xFFFFFFFF, opcode: int = 124, target: int = 1,
@@ -472,7 +477,7 @@ def _decompile(root: Path, names) -> dict[str, str]:
     out = root / 'decompiled'
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
-    result = subprocess.run([str(_weidu()), '--game', str(root), '--noautoupdate', '--no-exit-pause',
+    result = subprocess.run([str(_weidu()), '--game', str(root), '--use-lang', 'en_us', '--noautoupdate', '--no-exit-pause',
                              '--out', str(out), *[str(root / 'override' / f'{n}.bcs') for n in names]],
                             cwd=root, text=True, encoding='utf-8', errors='replace',
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -528,6 +533,403 @@ def _gift_spell(installed, name):
     [ability] = spell['abilities']
     return ((spell['spellType'], spell['level'], ability['location'], ability['speed']),
             [(e['opcode'], e['timing'], e['duration'], e['res']) for e in ability['effects']])
+
+
+CHAPTER7_BOOKS = {
+    'SHALDR': ['114 112 112 118 119 119', '224 211 205 212 212 219', '305 312 313 311 302 302',
+               '402 414 406 419 408', '501 508 506 522 513', '609 626 611'],
+    'GALDOR': ['114 112 118 104', '212 212 201 203 224', '305 312 322 302', '408 406 411 402', '508 503 522'],
+    'SEMAJ': ['114 112 112 118 118', '215 224 224 212 212 219', '312 311 321 302 309',
+              '408 406 423 407 412', '504 505 522 513 513', '611 624'],
+}
+
+
+def _chapter7_gear(out: Path, edited: bool) -> None:
+    for rows in CHAPTER7_BOOKS.values():
+        for number in ' '.join(rows).split():
+            (out / f'SPWI{number}.SPL').write_bytes(_spl(1, opcode=17))
+    for number in '113 109 111 108 101 208 211 203 314 323 318 317 308 416 403 406 512 518 601 603'.split():
+        (out / f'SPPR{number}.SPL').write_bytes(_spl(2, opcode=17))
+    for name in ['DW#MS4', 'DW#MS11', 'SPCL144', 'SPCL321'] + ([] if edited else ['C0BER#00']):
+        (out / f'{name}.SPL').write_bytes(_spl(4, opcode=17))
+    for name in ('AROW04 AROW05 AROW06 AROW07 AROW08 AROW10 AROW11 AROW16 POTN09 POTN11 POTN14 POTN18 POTN34 '
+                 'POTN35 POTN41 POTN44 POTN45 POTN52 SW1H04 RING07 SW2H05 SCRL2G SCRL5I SCRL07 PLAT02 MISC38'
+                 + ('' if edited else ' AROW09')).split():
+        (out / f'{name}.ITM').write_bytes(_itm_file())
+    fixture = out.parent / 'fixture'
+    (fixture / 'RAHVIN.baf').write_text(
+        'IF See([PC]) NumTimesTalkedTo(0) THEN RESPONSE #100 SmallWait(2) StartDialogue("rahvin",[PC]) END\n',
+        encoding='ascii')
+    (fixture / 'DW2RS2GE.baf').write_text('IF True() THEN RESPONSE #100 NoAction() END\n', encoding='ascii')
+    (fixture / 'chapter7.tp2').write_text(
+        'BACKUP ~fixture/backup-chapter7~\nAUTHOR ~BGSE test~\nBEGIN ~Chapter 7 actors~\n'
+        'COMPILE ~fixture/RAHVIN.baf~ ~fixture/DW2RS2GE.baf~\n', encoding='ascii')
+    _run(out.parent, 'fixture/chapter7.tp2', '--force-install-list', '0')
+
+    def actor(name, *, items=(), book=None, scripts=(), effects=()):
+        if not edited and name in ('GALDOR', 'SEMAJ', 'TAZOK2'):
+            items = [*items, ('MAGE01', 5)]
+        data = bytearray(_patch_cre(_book_cre(book or {}, items=items, name=name), scripts=scripts))
+        if name == 'SAREVO':
+            data[0x59:0x64] = bytes([55] * 11)
+            struct.pack_into('<I', data, 0x14, 9999)
+        if edited:
+            # A spell known without a memorized copy, plus a ready spell missing from the known list.
+            if name in CHAPTER7_BOOKS:
+                known, = struct.unpack_from('<I', data, 0x2A0)
+                data[known:known + 8] = b'SPWI999\0'
+            data[0x33] = 1
+            struct.pack_into('<II', data, 0x2C4, len(data), len(effects))
+            for op, p1, p2 in effects:
+                effect = bytearray(0x108)
+                struct.pack_into('<II4xIII', effect, 8, op, 1, p1, p2, 9)
+                data.extend(effect)
+        else:
+            data = _patch_cre(data, effs=[_fx_v1(op, p1=p1, p2=p2, timing=9) for op, p1, p2 in effects])
+        (out / f'{name}.CRE').write_bytes(data)
+
+    for name in ('BELT', 'LIIA'):
+        actor(name, effects=[(101, 0, 24), (101, 0, 148)] + ([(101, 0, 128)] if edited else []))
+    junk = [('BOW03', None), ('AROW02', None), ('AROW01', None), ('AROW04', None)]
+    actor('RAHVIN', items=junk + [('BOW01', 9), ('AROW06', 13), ('AROW07', None)],
+          scripts=['DW#GPSHT', 'RAHVIN', '', '', 'DW1RANGE'])
+    if not edited:  # No ice arrows on the second installation. Exercise Angelo's fallback.
+        actor('CARSTO', items=junk + [('AROW06', None), ('AROW11', None), ('AROW10', None), ('AROW05', 15)])
+    actor('SHALDR', items=[('BULL02', None), ('BULL03', None), ('LEAT02', None), ('SLNG02', None)],
+          book={(1, 2): ['SPWI205'] * 5, (2, 1): ['DW#MS14' if edited else 'DW#MS8']})
+    actor('WUDEI', items=[('LEAT01', None)], book={(0, 6): ['SPPR601', 'SPPR601']})
+    actor('HASEO', items=[('PLAT01', None), ('SHLD13A', None), ('HELM01', None), ('POTN09', None),
+                          ('SW1H04', None), ('SW1H04', 2), ('SW1H05', 9)],
+          book={(2, 1): ['C0KN#S1', 'C0KN#S2', 'C0FIG01']})
+    actor('GORF_', items=[('OGRE1', 9)])
+    actor('SAREVO', items=[('MAGE06', 4), ('DW#SARR1', 5), ('DW#SARR2', 8), ('DW#SARR3', 3), ('DW#SARR4', 7),
+                           ('DW#RND06', 21), ('DW#RND22', 22), ('DW#RND30', 23), ('RING07', None), ('POTN14', 18, 37),
+                           ('DW#PTN52', 19), ('POTN52', 20), ('MINHP1', None), ('MISC42', 25)],
+          effects=[(233, 4, 93), (233, 2, 113), (233, 1, 109), (86, 25, 0), (98, 2, 3), (208, 10, 0)]
+          + ([(233, 4, 0x1005D), (233, 3, 111)] if edited else []))
+    actor('GALDOR', items=[('MAGE06', 4), ('WAND07', 18), ('DW#ANGAR', 13), ('DW#ANGAR', 14),
+                           ('AROW07', None), ('AROW05', None), ('DW#RND05', 21), ('DW#RND24', 22),
+                           ('DW#RND30', 23), ('MAGEAMUL', 6)],
+          book={(1, 6): ['SPWI611', 'SPWI613'], (1, 7): ['SPWI711'], (1, 8): ['EXTRA'], (2, 1): ['SPIN105']},
+          effects=[(42, 5, 511)])
+    actor('SEMAJ', items=[('DART01', None), ('POTN08', None), ('POTN08', None), ('DW#RND24', 21),
+                          ('SCRL1G', 18), ('SCRL1Q', 19)],
+          book={(1, 5): ['SPWI516', 'SPWI521'], (1, 6): ['SPWI621', 'SPWI609']})
+    actor('TAZOK2', items=[('PLAT01', 1), ('PLAT02', None), ('SW2H01', None), ('SW1H04', None), ('MISC38', 20)],
+          book={(2, 1): ['SPCL321', 'C0BER#00', 'C0FIG01']})
+    actor('DW#DIARM', items=[('DW#DIAAR', 13), ('DW#DIARM', 5), ('SCRL07', 23)],
+          scripts=['DW#DIARM', '', '', '', 'OTHER' if edited else 'DW2RS2GE'])
+
+
+@pytest.mark.parametrize('game', ['eet', 'bgee'])
+def test_boss05_creature_loadouts(tmp_path: Path, game: str) -> None:
+    _fake_game(tmp_path, game=game)
+    edited = game == 'bgee'
+    _chapter7_gear(tmp_path / 'override', edited)
+    before = _snapshot(tmp_path)
+    output = _install(tmp_path, '--force-install-list', '0')
+    assert 'SUCCESSFULLY INSTALLED' in output and 'ERROR' not in output, output
+    installed = _snapshot(tmp_path)
+    actors = {Path(k).stem.upper(): data for k, data in installed.items() if k.endswith('.cre')}
+
+    def effects(name):
+        data = actors[name]
+        assert data[0x33] == int(edited)
+        start, count = struct.unpack_from('<II', data, 0x2C4)
+        if edited:
+            return [struct.unpack_from('<II4xIII', data, start + 0x108 * i + 8) for i in range(count)]
+        return [row[:5] for row in _cre_effects_v1(data)]
+
+    def inventory(name, slots):
+        data = actors[name]
+        # An orphan record or second stack could leak loot or defeat one-time scaling.
+        assert Counter(parse_cre(data, name)['items']) == Counter(_items_of(data).values()), name
+        for slot, resref, count in slots:
+            _assert_droppable(data, slot, resref, count)
+            assert list(_items_of(data).values()).count(resref) == 1
+
+    for name in ('BELT', 'LIIA'):
+        assert sorted(effects(name)) == [(101, 1, 0, 24, 9), (101, 1, 0, 128, 9)]
+    assert actors['RAHVIN'][0x250:0x258] == b'BGSERAHV'
+    talk = _decompile(tmp_path, ['BGSERAHV'])['BGSERAHV']
+    assert talk.index('BGSE_TalkHold') < talk.index('SmallWait(2)') < talk.index('StartDialogue(')
+    assert actors['RAHVIN'][0x273] == 2 and actors['RAHVIN'][0x234] == 11
+    inventory('RAHVIN', [(13, 'AROW07', 2), (14, 'AROW06', 2), (15, 'AROW10', 10), (16, 'AROW11', 20)])
+    assert {'POTN09', 'POTN52', 'BOW01'} <= set(_items_of(actors['RAHVIN']).values())
+    if not edited:
+        inventory('CARSTO', [(13, 'AROW08', 10), (14, 'AROW09', 10), (15, 'AROW05', 10), (16, 'AROW06', 2)])
+    assert actors['GORF_'] == before['override/gorf_.cre']
+    for name, rows in CHAPTER7_BOOKS.items():
+        data = actors[name]
+        _assert_book(data, [' '.join('SPWI' + n for n in row.split()) for row in rows])
+        book, known = _book_of(data)
+        assert {level for kind, level in book if kind == 1} == set(range(1, len(rows) + 1))
+        assert {(spell, level) for spell, level, kind in known if kind == 1} == {
+            ('SPWI' + n, level) for level, row in enumerate(rows) for n in row.split()}
+        start, count = struct.unpack_from('<II', data, 0x2A8)
+        for i in range(count):
+            level, base, total, kind, _, ready = struct.unpack_from('<HHHHII', data, start + 16 * i)
+            if kind == 1:
+                assert base == total == ready == len(book.get((1, level + 1), []))
+    assert _book_of(actors['SHALDR'])[0][2, 1] == ['DW#MS4']
+    assert parse_cre(actors['SHALDR'], 'SHALDR')['kit'] == 0x1000
+    assert not parse_cre(actors['SHALDR'], 'SHALDR')['items']
+    priest = _book_of(actors['WUDEI'])[0]
+    for level, spell in [(1, '108'), (2, '208'), (2, '211'), (3, '314'), (4, '406'), (5, '512'), (5, '518'), (6, '601')]:
+        assert 'SPPR' + spell in priest[0, level]
+    assert priest[0, 6].count('SPPR601') == 1 and not parse_cre(actors['WUDEI'], 'WUDEI')['items']
+    inventory('HASEO', [(18, 'POTN09', 1)])
+    assert _items_of(actors['HASEO']) == {9: 'SW1H05', 2: 'SW1H04', 18: 'POTN09'}
+    assert parse_cre(actors['HASEO'], 'HASEO')['kit'] == 0x4003
+    assert Counter(_book_of(actors['HASEO'])[0][2, 1]) == Counter({'SPCL144': 3, 'C0FIG01': 1})
+
+    for name, xp, levels in [('SAREVO', 1750000, [15]), ('GALDOR', 1150000, [10, 11]), ('SEMAJ', 750000, [12])]:
+        assert struct.unpack_from('<I', actors[name], 0x18)[0] == xp
+        assert actors[name][0x234:0x234 + len(levels)] == bytes(levels)
+    sarevok = actors['SAREVO']
+    assert struct.unpack_from('<I', sarevok, 0x14)[0] == 9999
+    assert struct.unpack_from('<I', sarevok, 0x28)[0] == 0x6404 and sarevok[0x273] == 2
+    assert sarevok[0x59:0x64] == bytes(11)
+    assert sorted(effects('SAREVO')) == [(233, 1, 1, 109, 9), (233, 1, 2, 111, 9), (233, 1, 5, 93, 9)]
+    for name in ('SAREVO', 'GALDOR', 'SEMAJ', 'TAZOK2', 'DW#DIARM'):
+        items = parse_cre(actors[name], name)['items']
+        assert not any(item.startswith(('DW#RND', 'DW#PTN', 'DW#SARR')) for item in items)
+        assert not set(items) & {'MAGE01', 'MAGE06', 'WAND07', 'MAGEAMUL', 'DW#ANGAR', 'DW#DIAAR', 'DW#DIARM', 'MINHP1'}
+    for name in ('GALDOR', 'SEMAJ', 'TAZOK2'):
+        assert [fx for fx in effects(name) if fx[0] == 20] == [(20, 1, 0, 0, 9)]
+    inventory('SAREVO', [(4, 'RING07', 0), (9, 'SW2H05', 0), (18, 'POTN14', 5), (19, 'POTN41', 2),
+                         (20, 'POTN52', 5), (34, 'POTN45', 1), (35, 'POTN34', 1), (36, 'POTN35', 1)])
+    assert _items_of(sarevok)[25] == 'MISC42'
+    inventory('GALDOR', [(13, 'AROW07', 2), (14, 'AROW05', 20), (15, 'AROW16' if edited else 'AROW09', 20),
+                         (34, 'POTN11', 1), (35, 'POTN34', 1), (36, 'POTN52', 2)])
+    assert actors['GALDOR'][0x273] == 7 and _book_of(actors['GALDOR'])[0][2, 1] == ['SPIN105']
+    _assert_wizard_slots(actors['GALDOR'], 1, 10)
+    inventory('SEMAJ', [(18, 'SCRL2G', 1), (19, 'SCRL5I', 1), (35, 'POTN11', 1), (36, 'POTN52', 2)])
+    assert parse_cre(actors['SEMAJ'], 'SEMAJ')['kit'] == 0x80
+    _assert_wizard_slots(actors['SEMAJ'], 1, 2)
+    inventory('TAZOK2', [(1, 'PLAT02', 0), (18, 'POTN44', 1), (19, 'POTN14', 2), (33, 'POTN09', 1),
+                         (34, 'POTN18', 1), (35, 'POTN45', 1), (36, 'POTN52', 2)])
+    assert _items_of(actors['TAZOK2'])[20] == 'MISC38'
+    assert Counter(_book_of(actors['TAZOK2'])[0][2, 1]) == Counter({'SPCL321' if edited else 'C0BER#00': 3, 'C0FIG01': 1})
+    inventory('DW#DIARM', [(13, 'AROW07', 2), (14, 'AROW05', 20), (15, 'AROW04', 30), (18, 'SCRL07', 1),
+                           (33, 'POTN14', 2), (34, 'POTN09', 1), (35, 'POTN11', 1), (36, 'POTN52', 3)])
+    assert actors['DW#DIARM'][0x268:0x270].rstrip(b'\0') == b'DW2RS2GE'
+    _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+    assert _snapshot(tmp_path) == installed
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+
+
+def _chapter7_scripts(root, prefix, sar):
+    """Independent fixtures for the story actions on either side of a combat hook."""
+    (root / 'override/ACTION.IDS').write_text(
+        ACTION + '472 EEex_LuaAction(S:Chunk*)\n58 CreateCreatureDoor(S:NewObject*,P:Location*,I:Face*Dir)\n'
+        '59 ReallyForceSpellDeadRES(S:Spell*,O:Target*)\n60 Attack(O:Target*)\n'
+        '61 CreateItem(S:ResRef*,I:Usage1*,I:Usage2*,I:Usage3*)\n62 Shout(I:ID*)\n', encoding='ascii')
+    attack = ('IF AttackedBy([GOODCUTOFF],DEFAULT) THEN RESPONSE #100 '
+              'SetGlobal("SarevokBehavior","GLOBAL",3) END\n')
+    scripts = {
+        'BELT': attack, 'LIIA': attack,
+        'FLAM10': 'IF Heard("FlamingFist10",1) THEN RESPONSE #100 Enemy() END',
+        'DW#URBHL': ('IF OR(2) HitBy([PC],0) AttackedBy([PC],DEFAULT) THEN RESPONSE #100 Enemy() END\n'
+                     'IF Heard([ANYONE],119) THEN RESPONSE #100 Shout(129) END\n'
+                     'IF Heard([ANYONE],129) THEN RESPONSE #100 Enemy() END\n'
+                     'IF Heard("Sarevok",2) THEN RESPONSE #100 NoAction() END'),
+        sar: attack + (
+            'IF Global("SarevokBehavior","GLOBAL",2) Global("DMWWSarevokFight","GLOBAL",0) THEN RESPONSE #100 '
+            'SetGlobal("DMWWSarevokFight","GLOBAL",1) StartDialogue("SAREVO",LastSeenBy(Myself)) '
+            'SetGlobalTimer("SarevokBackup","LOCALS",3) END\n'
+            'IF GlobalTimerExpired("SarevokBackup","LOCALS") THEN RESPONSE #100 '
+            'SetGlobal("backup","LOCALS",1) CreateCreatureDoor("galdor",[965.482],S) '
+            'CreateCreatureDoor("dw#diarm",[362.631],S) END\n')
+            + ''.join(f'IF Global("{name}","LOCALS",0) THEN RESPONSE #100 StartDialogue("SAREVO",Player1) END\n'
+                      for name in ('BanteredYet', 'FirstDeath', 'FourthDeath'))
+            + 'IF See([PC]) THEN RESPONSE #100 AttackReevaluate([PC],15) END',
+        prefix + '0123': 'IF True() THEN RESPONSE #100 NoAction() END',
+        prefix + '0125': ('IF Dead("Sarevok") Global("FinalFinalSave","GLOBAL",0) THEN RESPONSE #100 '
+                          'SetGlobal("FinalFinalSave","GLOBAL",1) END\n'
+                          'IF Dead("Sarevok") Global("EndOfBG1","GLOBAL",0) THEN RESPONSE #100 '
+                          'StartCutSceneMode() StartCutSceneEx("BDSODTRN",TRUE) END'),
+    }
+    for actor, token in [('ANGEL', 'ang'), ('SEMAJ', 'sem'), ('DIARM', 'dia'), ('TAZOK', 'taz')]:
+        trigger = 'Die()' if actor == 'ANGEL' else 'OR(2) Die() StateCheck(Myself,STATE_REALLY_DEAD)'
+        scripts['DW#' + actor] = (f'IF {trigger} THEN RESPONSE #100 ReallyForceSpellDeadRES("PYRE",Myself) '
+                                  f'ReallyForceSpellDeadRES("dw#{token}sk",Myself) DestroySelf() END\n')
+    scripts['DW#ANGEL'] += 'IF Global("Departure","GLOBAL",0) THEN RESPONSE #100 DestroySelf() END'
+    scripts['DW#TAZOK'] += 'IF True() THEN RESPONSE #100 CreateItem("potn52",1,0,0) END'
+    scripts['DW#DIARM'] += ('IF Global("DMWWSarevokFight","GLOBAL",0) THEN RESPONSE #100 NoAction() END\n'
+                            'IF HasItem("scrl07",Myself) THEN RESPONSE #100 UseItem("scrl07",Myself) END\n'
+                            'IF See([PC]) THEN RESPONSE #100 Attack([PC]) END')
+    commands = ['BACKUP ~fixture/backup-room~', 'AUTHOR ~BGSE test~', 'BEGIN ~Room scripts~']
+    for name, text in scripts.items():
+        (root / f'fixture/{name}.baf').write_text(text + '\n', encoding='ascii')
+        commands.append(f'COMPILE ~fixture/{name}.baf~')
+    (root / 'fixture/room.tp2').write_text('\n'.join(commands) + '\n', encoding='ascii')
+    _run(root, 'fixture/room.tp2', '--force-install-list', '0')
+    path = root / 'override/SAREVO.CRE'
+    data = bytearray(path.read_bytes())
+    struct.pack_into('8s', data, 0x250, sar.encode('ascii'))
+    path.write_bytes(data)
+    return scripts.keys()
+
+
+def _check_temple_powers(files, media):
+    def effects(name):
+        spell = parse_spl(files['override/' + name.lower() + '.spl'], name)
+        ability, = spell['abilities']
+        assert ability['target'] == (3 if name == 'BGSEBLOD' else 1)
+        assert ability['projectile'] == 1 and not spell['casting']
+        fx = ability['effects']
+        assert fx and all(e['resist'] == 0 and e['target'] == 2 and e['prob1'] == 100 for e in fx)
+        return fx
+
+    resistances = {27, 28, 29, 30, 84, 85, 86, 87, 88, 89}
+    for living, dr, mr in [(4, 95, 25), (3, 90, 20), (2, 80, 15), (1, 55, 10), (0, 0, 0)]:
+        fx = effects(f'BGSESRB{living}')
+        assert [(e['opcode'], e['res'], e['p2']) for e in fx[:4]] == [
+            (321, f'BGSESRB{i}', 0) for i in (4, 3, 2, 1)]
+        assert Counter((e['opcode'], e['p1'], e['timing']) for e in fx if e['opcode'] in resistances | {166, 208}) == (
+            Counter([(op, dr, 9) for op in resistances] + [(166, mr, 9), (208, 10, 9)]) if living else Counter())
+        assert [(e['p1'], e['p2'], e['duration']) for e in fx if e['opcode'] == 98] == (
+            [(2, 3, 86400)] if living == 4 else [])
+        assert [e['res'] for e in fx if e['opcode'] == 174] == (
+            ['BHAAL07' if living % 2 else 'BHAAL08'] if media and living < 4 else [])
+        assert any(e['opcode'] == 9 for e in fx) == (living < 4)
+    blood, dread, lust, chosen = (effects(f'BGSESRA{i}') for i in range(1, 5))
+    assert [e['p1'] for e in blood if e['opcode'] == 17] == [25]
+    for op in (337, 101):
+        assert {e['p2'] for e in blood if e['opcode'] == op} == {154, 157, 158}
+    assert [(e['opcode'], e['p1'], e['duration'], e['save']) for e in dread] == [(24, 0, 6, 4), (54, -2, 18, 4)]
+    assert [(e['opcode'], e['p1'], e['timing']) for e in lust] == [(1, 6, 9), (73, 2, 9)]
+    assert {40, 109, 154, 157} <= {e['p2'] for e in chosen if e['opcode'] == 337}
+    assert [(e['res'], e['timing']) for e in chosen if e['opcode'] == 248] == [('BGSESARH', 9)]
+    assert effects('BGSEPER1') == [e for e in blood if e['timing'] == 9]
+    assert effects('BGSEPER4') == [e for e in chosen if e['timing'] == 9]
+    hit = parse_eff(files['override/bgsesarh.eff'], 'BGSESARH')['effect']
+    assert (hit['opcode'], hit['p2'], hit['target'], hit['prob1'], hit['prob2'], hit['res']) == (
+        146, 1, 2, 13, 0, 'BGSESARD')
+    strike = effects('BGSESARD')
+    assert [(e['p1'], e['p2'], e['dice'], e['sides'], e['save']) for e in strike if e['opcode'] == 12] == [
+        (9, 0, 1, 3, 0), (14, 0, 1, 4, 4)]
+    assert [(e['opcode'], e['p2'], e['duration'], e['save']) for e in strike if e['opcode'] in (45, 142)] == [
+        (45, 0, 6, 4), (142, 55, 6, 4)]
+    assert all(any(e['opcode'] == 269 for e in fx) for fx in (chosen, strike))
+    assert all(any(e['res'] == 'SAREVO33' for e in fx) == media for fx in (chosen, strike))
+    assert any(e['res'] == 'SPBOLTGL' for e in strike) == media
+    assert any(e['opcode'] == 9 for e in effects('BGSEBLOD'))
+    assert effects('BGSEEXEC')[-1]['opcode'] == 13
+    assert effects('BGSESNIF')[0]['opcode'] == 116
+
+
+@pytest.mark.parametrize('game', ['eet', 'bgee'])
+def test_boss05_palace_and_temple_scripts(tmp_path: Path, game: str) -> None:
+    _fake_game(tmp_path, game=game)
+    out = tmp_path / 'override'
+    media = game == 'eet'
+    prefix, sar = ('BG', 'SAREVOK_') if media else ('AR', 'SAREVOK')
+    _chapter7_gear(out, not media)
+    names = _chapter7_scripts(tmp_path, prefix, sar)
+    if media:
+        for name in ['BHAAL07.WAV', 'BHAAL08.WAV', 'SAREVO33.WAV', 'SPBOLTGL.VVC', 'SPUNHOLY.VVC', 'SPDIMNDR.BAM']:
+            (out / name).write_bytes(b'fixture')
+    regions = [(0, 0, b'CUSTOM'), (1, 1, b'OTHER')] + [
+        (1, 0, n) for n in (b'SAREVSTI', b'sarevweb', b'BATTLEHO', b'GTST', b'GTAR', b'GTLB')]
+    regions += [(1, 0, b'INFO'), (2, 1, b'GTLB')]
+    area = bytearray(0x184 + len(regions) * 0xc4)
+    area[:8] = b'AREAV1.0'
+    struct.pack_into('<HI', area, 0x5a, len(regions), 0x184)
+    for i, (kind, trapped, script) in enumerate(regions):
+        r = 0x184 + i * 0xc4
+        struct.pack_into('<32sH', area, r, b'Door0123' if kind == 2 else b'Region', kind)
+        struct.pack_into('<I', area, r + 0x60, 0x204)
+        struct.pack_into('<H', area, r + 0x6c, trapped)
+        struct.pack_into('8s', area, r + 0x7c, script)
+    (out / f'{prefix}0125.ARE').write_bytes(area)
+    tlk = tmp_path / 'lang/en_us/dialog.tlk'
+    old = tlk.read_bytes()
+    old_count, = struct.unpack_from('<I', old, 10)
+    for i in range(len(regions) - 2):
+        r = 0x184 + i * 0xc4
+        if i == 0:
+            area[r + 0x61] |= 1
+        struct.pack_into('<H', area, r + 0x6c, 0)
+        struct.pack_into('8s', area, r + 0x7c, b'')
+    before = _snapshot(tmp_path)
+    _install(tmp_path, '--force-install-list', '0')
+    installed = _snapshot(tmp_path)
+    assert installed[f'override/{prefix.lower()}0125.are'] == bytes(area)
+    _check_temple_powers(installed, media)
+    scripts = {n: t.upper() for n, t in _decompile(tmp_path, names).items()}
+
+    def block(name, token):
+        result, = [b for b in scripts[name].split('\nEND') if token in b]
+        return result
+
+    off = 'RETURN NOT (BGSE~=NIL AND BGSE.GATE~=NIL AND BGSE.GATE:ON()==TRUE)'
+    for name in ['BELT', 'LIIA', 'FLAM10', 'DW#URBHL', sar]:
+        first = block(name, 'SETGLOBAL("BGSE_PALACEFF","LOCALS",1)')
+        second = block(name, 'SETGLOBAL("BGSE_PALACEFF","LOCALS",2)')
+        for b in (first, second):
+            assert f'AREACHECK("{prefix}0108")' in b and 'ATTACKEDBY([PC],DEFAULT)' in b
+            assert 'ALLEGIANCE(LASTATTACKEROF(MYSELF),PC)' in b and 'BGSE.GATE:ON()==TRUE' in b
+            assert all(f'!STATECHECK(LASTATTACKEROF(MYSELF),STATE_{s})' in b for s in ('CONFUSED', 'CHARMED'))
+        assert 'ENEMY()' not in first and 'SETGLOBAL("SAREVOKBEHAVIOR"' not in first
+        assert 'SETGLOBALTIMER("BGSE_PALACEFFTIME","LOCALS",ONE_ROUND)' in first and 'CONTINUE()' not in first
+        assert 'GLOBALTIMERNOTEXPIRED("BGSE_PALACEFFTIME","LOCALS")' in second
+        assert 'GLOBAL("BGSE_PALACEFF","LOCALS",1)' in second and 'SETGLOBAL("SAREVOKBEHAVIOR","GLOBAL",3)' in second
+        assert scripts[name].index(second) < scripts[name].index(first)
+        if name != 'DW#URBHL':
+            assert scripts[name].index(first) < scripts[name].index('BGSE_CLAIM')
+    for name, token in [('BELT', '[GOODCUTOFF]'), ('LIIA', '[GOODCUTOFF]'), ('FLAM10', 'HEARD('),
+                        ('DW#URBHL', 'HITBY('), ('DW#URBHL', ',119)'), ('DW#URBHL', ',129)')]:
+        b = block(name, token)
+        assert off in b and f'!AREACHECK("{prefix}0108")' in b
+    assert off not in block('DW#URBHL', 'HEARD("SAREVOK",2)')
+    assert off in block(sar, f'!AREACHECK("{prefix}0108")')
+    assert 'BGSE_UNSEEN' in scripts[sar]
+    assert scripts[sar].count('BGSE_CLAIM(') == 1
+    opening = block(sar, 'STARTDIALOGUE("SAREVO",LASTSEENBY')
+    assert off not in opening and 'SETGLOBALTIMER("SAREVOKBACKUP","LOCALS",3)' in opening
+    backup = block(sar, 'GLOBALTIMEREXPIRED("SAREVOKBACKUP"')
+    assert off not in backup and 'SETGLOBAL("BACKUP","LOCALS",1)' in backup
+    assert 'CREATECREATUREDOOR("GALDOR",[965.482]' in backup and 'CREATECREATUREDOOR("DW#DIARM",[362.631]' in backup
+    assert scripts[sar].index(opening) < scripts[sar].index(backup) < scripts[sar].index('BGSE_CLAIM')
+    for flag in ['BANTEREDYET', 'FIRSTDEATH', 'FOURTHDEATH']:
+        assert off in block(sar, flag)
+    for name in ['DW#ANGEL', 'DW#DIARM', 'DW#SEMAJ', 'DW#TAZOK']:
+        death = block(name, 'DIE()')
+        assert off in death and 'REALLYFORCESPELLDEADRES' in death and 'DESTROYSELF()' in death
+    assert off not in block('DW#ANGEL', 'DEPARTURE')
+    arrival = block('DW#SEMAJ', 'JUMPTOPOINT([824.672])')
+    assert 'GLOBALGT("DMWWSAREVOKFIGHT","GLOBAL",0)' in arrival and 'ALLEGIANCE(MYSELF,ENEMY)' in arrival
+    assert 'GLOBAL("BGSE_ARRIVED","LOCALS",0)' in arrival and 'SETGLOBAL("BGSE_ARRIVED","LOCALS",1)' in arrival
+    assert ('CREATEVISUALEFFECTOBJECT("SPDIMNDR"' in arrival) == media
+    assert off in block('DW#TAZOK', 'CREATEITEM(') and off in block('DW#DIARM', 'ATTACK([PC])')
+    diarm = scripts['DW#DIARM']
+    assert off not in block('DW#DIARM', 'USEITEM("SCRL07"')
+    assert diarm.index('NOACTION()') < diarm.index('USEITEM("SCRL07"') < diarm.index('BGSE_CLAIM')
+    assert diarm.count('BGSE_CLAIM(') == 1
+    under = scripts[prefix + '0123']
+    assert all(f'ACTIONOVERRIDE("{actor}",EEEX_LUAACTION("BGSE_SCALEITEMS' in under for actor in ('RAHVIN', 'CARSTON'))
+    room = scripts[prefix + '0125']
+    assert f'BGSE_TEMPLE(TRUE,{str(media).upper()},' in room and 'CONTINUE()' in block(prefix + '0125', 'BGSE_TEMPLE(')
+    refs = re.search(r'BGSE_TEMPLE\(TRUE,(?:TRUE|FALSE),([\d,]+)\)', room)
+    assert refs
+    strings = tlk.read_bytes()
+    assert [_tlk_text(strings, int(index)) for index in refs[1].split(',')] == [
+        'All blood returns to Bhaal — now face His chosen!',
+        'Your strength is spent — your blood completes the ritual!',
+        'For... Bhaal...', 'My lord— wait—!', "I smell your fear in my father's house!"]
+    assert room.index('BGSE_TEMPLE(') < room.index('FINALFINALSAVE') < room.index('ENDOFBG1') < room.index('BDSODTRN')
+    assert room.count('STARTCUTSCENEMODE()') == 1 and 'STARTDIALOGUE(' not in room
+    _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+    assert _snapshot(tmp_path) == installed
+    assert tlk.read_bytes() == strings
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+    # WeiDU retains unused appended strings. Every pre-existing entry must be intact.
+    restored = tlk.read_bytes()
+    assert all(_tlk_text(restored, i) == _tlk_text(old, i) for i in range(old_count))
 
 
 def test_recorder_installs_without_the_engine_component(tmp_path: Path) -> None:
@@ -1537,8 +1939,8 @@ def test_party_required_entrances(tmp_path: Path, game: str) -> None:
     routes = {'5404': ['5405'], '1900': ['1901'], '2100': ['2101'], '1802': ['1803'],
               '0614': ['0615', '0615'], '0621': ['0615'], '1008': ['1009', '1010'], '1010': ['1009'],
               '1009': ['1010'], '1503': ['1504'], '0514': ['0506', '0516'], '1003': ['1002'],
-              '0123': ['0125'], '0200': ['0108'], '0109': ['0108'], '0111': ['0108'],
-              '0108': ['0109', '0111'], '2600': [], '9999': [],
+              '0123': ['0125'], '0200': ['0108'], '0109': ['0108', '0108'], '0111': ['0108'],
+              '0108': ['0109', '0109', '0111', '0200'], '2600': [], '9999': [],
               '2608': ['2626'], '2627': ['2626'], '2628': ['2626'], '2629': ['2626'],
               '2632': ['2626'], '2633': ['2626'], '0114': ['0112'], '0224': ['0112'],
               '0225': ['0112'], '0226': ['0112'], '0112': ['0114', '0224', '0225', '0226']}
@@ -1555,7 +1957,10 @@ def test_party_required_entrances(tmp_path: Path, game: str) -> None:
             struct.pack_into('<HI', area, 0x5a, len(entries), 0x184)
             for i, (kind, dest, flags) in enumerate(entries):
                 off = 0x184 + 0xc4 * i
-                struct.pack_into('<32sH', area, off, b'OtherName', kind)
+                stairs = {'0109': [b'Door0108a', b'Door0108b'], '0111': [b'Door0108'], '0200': [b'Dor0108'],
+                          '0108': [b'Door0109a', b'Door0109b', b'Door0111', b'Door0200']}
+                door = stairs[source][i] if source in stairs and i < len(destinations) else b'OtherName'
+                struct.pack_into('<32sH', area, off, door, kind)
                 struct.pack_into('<8s', area, off + 0x38, dest.encode('ascii'))
                 struct.pack_into('<I', area, off + 0x60, flags)
             name = f'override/{prefix}{source}.are'

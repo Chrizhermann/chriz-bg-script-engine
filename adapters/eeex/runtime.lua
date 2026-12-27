@@ -12,6 +12,7 @@ local ui=require('adapters.eeex.ui')
 local arena=require('adapters.eeex.arena')
 local respawn=require('adapters.eeex.respawn')
 local firstcontact=require('adapters.eeex.firstcontact')
+local temple=require('adapters.eeex.temple')
 local encounters=require('combat-intent.encounters')
 local mind=require('combat-intent.mind')
 local M={}
@@ -171,6 +172,7 @@ function M.install(g,options)
         return ok and scaled
     end
     root.ui=uiInstance
+    temple.install(g,root.gate)
     root.arena=arenaInstance
     root.respawn=respawnInstance
     root.firstContact=firstContactInstance

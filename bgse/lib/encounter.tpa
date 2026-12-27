@@ -112,7 +112,7 @@ BEGIN
     ~0200~ => ~0108~
     ~0109~ => ~0108~
     ~0111~ => ~0108~
-    ~0108~ => ~0109 0111~
+    ~0108~ => ~0109 0111 0200~
     ~2608~ => ~2626~
     ~2627~ => ~2626~
     ~2628~ => ~2626~
@@ -155,6 +155,257 @@ BEGIN
       PRINT ~BGSE entrance: %area% is not in this game~
     END
   END
+END
+
+// The door stays a travel region, including its original activation and party flags.
+DEFINE_ACTION_FUNCTION bgse_disarm_temple_traps STR_VAR area = ~~ BEGIN
+  ACTION_IF FILE_EXISTS_IN_GAME ~%area%.are~ BEGIN
+    COPY_EXISTING ~%area%.are~ ~override~
+      READ_SHORT 0x5a count ELSE 0
+      READ_LONG 0x5c regions ELSE 0
+      FOR (i = 0; i < count AND regions + (i + 1) * 0xc4 <= BUFFER_LENGTH; ++i) BEGIN
+        SET r = regions + i * 0xc4
+        READ_SHORT (r + 0x20) kind
+        READ_SHORT (r + 0x6c) trapped
+        READ_ASCII (r + 0x7c) script (8) NULL
+        PATCH_IF kind != 2 AND (kind = 0 OR trapped != 0 OR
+            (~%script%~ STRING_MATCHES_REGEXP ~\(SAREVSTI\|SAREVWEB\|BATTLEHO\|GTST\|GTAR\|GTLB\)~ = 0)) BEGIN
+          WRITE_SHORT (r + 0x6c) 0
+          WRITE_ASCII (r + 0x7c) ~~ #8
+          PATCH_IF kind = 0 BEGIN WRITE_LONG (r + 0x60) (THIS BOR 0x100) END
+        END
+      END
+    BUT_ONLY
+  END
+END
+
+// Identify duties by trigger/action, never by block number or a whole-script template.
+// Insert before the first trigger so even an OR group yields as a unit. Leave all
+// unrelated actions (notably the initial Angelo's departure and the ending) alone.
+DEFINE_PATCH_FUNCTION bgse_chapter7_guards
+  STR_VAR role = ~~ prefix = ~BG~
+BEGIN
+  TEXT_SPRINT off ~~~~~EEex_LuaTrigger("return not (BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true)")~~~~~
+  DECOMPILE_AND_PATCH BEGIN
+    REPLACE_TEXTUALLY CASE_SENSITIVE EXACT_MATCH ~%MNL%~ ~~
+    SET cursor = 0
+    WHILE cursor >= 0 BEGIN
+      SET start = INDEX_BUFFER (CASE_SENSITIVE ~^IF%LNL%~ cursor)
+      PATCH_IF start < 0 BEGIN SET cursor = 0 - 1 END ELSE BEGIN
+        SET last = INDEX_BUFFER (CASE_SENSITIVE EXACT_MATCH ~%LNL%END%LNL%~ start)
+        PATCH_IF last < 0 BEGIN SET cursor = 0 - 1 END ELSE BEGIN
+          SET cursor = last + 5
+          READ_ASCII start block (last - start)
+          TEXT_SPRINT guard ~~
+          PATCH_IF (~%role%~ STRING_EQUAL ~champion~) BEGIN
+            PATCH_IF (INDEX (CASE_INSENSITIVE ~Die()\|STATE_REALLY_DEAD\|ReallyForceSpellDead\|CreateItem("potn\|Attack(\|MoveToObject(\|UseItem("potn~ ~%block%~) >= 0) BEGIN
+              TEXT_SPRINT guard ~%off%~
+            END
+          END ELSE BEGIN
+            PATCH_IF (INDEX (CASE_INSENSITIVE ~AttackedBy(\|HitBy(\|SpellCastOnMe(\|Heard(.*,\(119\|129\|1\))~ ~%block%~) >= 0) BEGIN
+              TEXT_SPRINT guard ~OR(2)%LNL%    !AreaCheck("%prefix%0108")%LNL%    %off%~
+            END ELSE PATCH_IF (~%role%~ STRING_EQUAL ~sarevok~) BEGIN
+              PATCH_IF (INDEX (CASE_INSENSITIVE ~"BanteredYet"\|"FirstDeath"\|"FourthDeath"~ ~%block%~) >= 0) BEGIN
+                TEXT_SPRINT guard ~%off%~
+              END ELSE PATCH_IF (INDEX (CASE_INSENSITIVE ~AttackReevaluate(\|Attack(\|UseItem(\|MoveToObject(~ ~%block%~) >= 0) BEGIN
+                // Preserve the approach that starts his conversation when Tazok spots the party.
+                TEXT_SPRINT guard ~OR(3)%LNL%    !AreaCheck("%prefix%0125")%LNL%    Global("DMWWSarevokFight","GLOBAL",0)%LNL%    %off%~
+              END
+            END
+          END
+          PATCH_IF STRING_LENGTH ~%guard%~ > 0 BEGIN
+            TEXT_SPRINT line ~  %guard%%LNL%~
+            INSERT_BYTES (start + 3) (STRING_LENGTH ~%line%~)
+            WRITE_ASCIIE (start + 3) ~%line%~
+            SET cursor += STRING_LENGTH ~%line%~
+          END
+        END
+      END
+    END
+  END
+END
+
+// Private, instantaneous, single-recipient ritual spells. The room chooses the
+// recipients of the two pulses, including hidden targets, without a party-wide projectile.
+DEFINE_PATCH_FUNCTION bgse_ritual_header BEGIN
+  DELETE_BYTES 8 (BUFFER_LENGTH - 8)
+  INSERT_BYTES 8 (0x9a - 8)
+  WRITE_LONG 0x08 (0 - 1)
+  WRITE_LONG 0x0c (0 - 1)
+  WRITE_LONG 0x50 (0 - 1)
+  WRITE_LONG 0x54 (0 - 1)
+  WRITE_SHORT 0x1c 4
+  WRITE_LONG 0x34 1
+  WRITE_LONG 0x64 0x72
+  WRITE_SHORT 0x68 1
+  WRITE_LONG 0x6a 0x9a
+  WRITE_BYTE 0x72 1
+  WRITE_SHORT 0x74 4
+  WRITE_BYTE 0x7e 1
+  WRITE_BYTE 0x7f 1
+  WRITE_SHORT 0x80 100
+  WRITE_SHORT 0x82 1
+  WRITE_SHORT 0x8e 1
+  WRITE_SHORT 0x98 1
+END
+
+// Append in application order. The zero-filled resistance byte is intentional.
+DEFINE_PATCH_FUNCTION bgse_ritual_fx
+  INT_VAR op = 0 amount = 0 mode = 0 timing = 1 seconds = 0 dice = 0 sides = 0 save = 0
+  STR_VAR res = ~~
+BEGIN
+  SET fx = BUFFER_LENGTH
+  INSERT_BYTES fx 0x30
+  WRITE_SHORT fx op
+  WRITE_BYTE (fx + 2) 2
+  WRITE_LONG (fx + 4) amount
+  WRITE_LONG (fx + 8) mode
+  WRITE_BYTE (fx + 0x0c) timing
+  WRITE_LONG (fx + 0x0e) seconds
+  WRITE_BYTE (fx + 0x12) 100
+  WRITE_ASCIIE (fx + 0x14) ~%res%~ #8
+  WRITE_LONG (fx + 0x1c) dice
+  WRITE_LONG (fx + 0x20) sides
+  WRITE_LONG (fx + 0x24) save
+  WRITE_SHORT 0x90 (THIS + 1)
+END
+
+DEFINE_PATCH_FUNCTION bgse_blood_pulse BEGIN
+  // A dark surge and a red pulse. The colour pulse also works without VVC assets.
+  PATCH_IF FILE_EXISTS_IN_GAME ~spunholy.vvc~ BEGIN
+    LPF bgse_ritual_fx INT_VAR op = 215 STR_VAR res = ~SPUNHOLY~ END
+  END
+  LPF bgse_ritual_fx INT_VAR op = 9 amount = 0x1000d000 mode = 0x800ff timing = 0 seconds = 2 END
+END
+
+DEFINE_ACTION_FUNCTION bgse_temple_powers BEGIN
+  ACTION_DEFINE_ASSOCIATIVE_ARRAY curve BEGIN
+    ~4~ => ~95~  ~3~ => ~90~  ~2~ => ~80~  ~1~ => ~55~  ~0~ => ~0~
+  END
+  ACTION_PHP_EACH curve AS living => dr BEGIN
+    CREATE SPL ~bgsesrb%living%~
+      LPF bgse_ritual_header END
+      PATCH_FOR_EACH old IN 4 3 2 1 BEGIN
+        LPF bgse_ritual_fx INT_VAR op = 321 STR_VAR res = EVAL ~BGSESRB%old%~ END
+      END
+      PATCH_IF living > 0 BEGIN
+        PATCH_FOR_EACH resistance IN 27 28 29 30 84 85 86 87 88 89 BEGIN
+          LPF bgse_ritual_fx INT_VAR op = resistance amount = dr timing = 9 END
+        END
+        LPF bgse_ritual_fx INT_VAR op = 208 amount = 10 timing = 9 END
+        LPF bgse_ritual_fx INT_VAR op = 166 amount = (5 + living * 5) timing = 9 END
+        PATCH_IF living = 4 BEGIN
+          // Regeneration needs a running duration. The first death removes it by source.
+          LPF bgse_ritual_fx INT_VAR op = 98 amount = 2 mode = 3 timing = 0 seconds = 86400 END
+        END
+      END
+      PATCH_IF living < 4 BEGIN
+        LPF bgse_blood_pulse END
+        PATCH_IF (living = 0 OR living = 2) AND FILE_EXISTS_IN_GAME ~bhaal08.wav~ BEGIN
+          LPF bgse_ritual_fx INT_VAR op = 174 STR_VAR res = ~BHAAL08~ END
+        END ELSE PATCH_IF FILE_EXISTS_IN_GAME ~bhaal07.wav~ BEGIN
+          LPF bgse_ritual_fx INT_VAR op = 174 STR_VAR res = ~BHAAL07~ END
+        END ELSE PATCH_IF FILE_EXISTS_IN_GAME ~bhaal08.wav~ BEGIN
+          LPF bgse_ritual_fx INT_VAR op = 174 STR_VAR res = ~BHAAL08~ END
+        END
+      END
+  END
+
+  CREATE SPL ~bgsesra1~
+    LPF bgse_ritual_header END
+    // Remove the movement-rate riders as well as the three disabling opcodes.
+    PATCH_FOR_EACH field IN SPWI101 SPWI215 SPPR105 BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 321 STR_VAR res = EVAL ~%field%~ END
+      LPF bgse_ritual_fx INT_VAR op = 206 timing = 9 STR_VAR res = EVAL ~%field%~ END
+    END
+    LPF bgse_ritual_fx INT_VAR op = 17 amount = 25 END
+    PATCH_FOR_EACH state IN 157 154 158 BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 337 amount = (0 - 1) mode = state END
+      LPF bgse_ritual_fx INT_VAR op = 101 mode = state timing = 9 END
+    END
+    PATCH_FOR_EACH icon IN 129 144 145 BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 240 mode = icon END
+      LPF bgse_ritual_fx INT_VAR op = 169 mode = icon timing = 9 END
+    END
+  CREATE SPL ~bgsesra2~
+    LPF bgse_ritual_header END
+    LPF bgse_ritual_fx INT_VAR op = 24 timing = 0 seconds = 6 save = 4 END
+    LPF bgse_ritual_fx INT_VAR op = 54 amount = (0 - 2) timing = 0 seconds = 18 save = 4 END
+  CREATE SPL ~bgsesra3~
+    LPF bgse_ritual_header END
+    LPF bgse_ritual_fx INT_VAR op = 1 amount = 6 timing = 9 END
+    LPF bgse_ritual_fx INT_VAR op = 73 amount = 2 timing = 9 END
+  CREATE SPL ~bgsesra4~
+    LPF bgse_ritual_header END
+    // Slow's actual payload can carry AC and attack penalties alongside opcode 40.
+    PATCH_FOR_EACH field IN SPWI312 SPWI312A SPPR208 BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 321 STR_VAR res = EVAL ~%field%~ END
+    END
+    PATCH_FOR_EACH state IN 40 109 175 185 157 154 BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 337 amount = (0 - 1) mode = state END
+    END
+    LPF bgse_ritual_fx INT_VAR op = 162 END
+    PATCH_FOR_EACH icon IN 38 41 129 144 BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 240 mode = icon END
+    END
+    PATCH_IF FILE_EXISTS_IN_GAME ~sarevo33.wav~ BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 174 STR_VAR res = ~SAREVO33~ END
+    END
+    LPF bgse_ritual_fx INT_VAR op = 269 amount = 4 mode = 1 timing = 0 seconds = 1 END
+    LPF bgse_ritual_fx INT_VAR op = 248 timing = 9 STR_VAR res = ~BGSESARH~ END
+
+  // Restoring BGSE mid-fight restores only earned passives. No second heal,
+  // attack, fear, or control purge. The third aspect is already purely passive.
+  ACTION_FOR_EACH n IN 1 4 BEGIN
+    COPY_EXISTING ~bgsesra%n%.spl~ ~override/bgseper%n%.spl~
+      FOR (row = SHORT_AT 0x90 - 1; row >= 0; --row) BEGIN
+        SET at = 0x9a + row * 0x30
+        PATCH_IF BYTE_AT (at + 0x0c) != 9 BEGIN
+          DELETE_BYTES at 0x30
+          WRITE_SHORT 0x90 (THIS - 1)
+        END
+      END
+  END
+
+  // Roll on the per-hit EFF, never on acquiring the permanent melee rider.
+  CREATE EFF ~bgsesarh~
+    DELETE_BYTES 0 BUFFER_LENGTH
+    INSERT_BYTES 0 0x110
+    WRITE_ASCII 0 ~EFF V2.0EFF V2.0~
+    WRITE_LONG 0x10 146
+    WRITE_LONG 0x14 2
+    WRITE_LONG 0x20 1
+    WRITE_LONG 0x24 1
+    WRITE_SHORT 0x2c 13
+    WRITE_ASCII 0x30 ~BGSESARD~
+  CREATE SPL ~bgsesard~
+    LPF bgse_ritual_header END
+    PATCH_IF FILE_EXISTS_IN_GAME ~spboltgl.vvc~ BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 215 STR_VAR res = ~SPBOLTGL~ END
+    END ELSE BEGIN
+      LPF bgse_blood_pulse END
+    END
+    LPF bgse_ritual_fx INT_VAR op = 269 amount = 3 mode = 1 timing = 0 seconds = 1 END
+    PATCH_IF FILE_EXISTS_IN_GAME ~sarevo33.wav~ BEGIN
+      LPF bgse_ritual_fx INT_VAR op = 174 STR_VAR res = ~SAREVO33~ END
+    END
+    // One application, one Death save shared by the extra damage, stun and icon.
+    LPF bgse_ritual_fx INT_VAR op = 12 amount = 9 dice = 1 sides = 3 END
+    LPF bgse_ritual_fx INT_VAR op = 12 amount = 14 dice = 1 sides = 4 save = 4 END
+    LPF bgse_ritual_fx INT_VAR op = 45 timing = 0 seconds = 6 save = 4 END
+    LPF bgse_ritual_fx INT_VAR op = 142 mode = 55 timing = 0 seconds = 6 save = 4 END
+  CREATE SPL ~bgsesnif~
+    LPF bgse_ritual_header END
+    LPF bgse_ritual_fx INT_VAR op = 116 END
+  CREATE SPL ~bgseblod~
+    LPF bgse_ritual_header END
+    WRITE_BYTE 0x7e 3 // Dead creature.
+    LPF bgse_blood_pulse END
+  CREATE SPL ~bgseexec~
+    LPF bgse_ritual_header END
+    LPF bgse_blood_pulse END
+    // Normal death leaves a corpse and the surviving gear, even through weapon wards.
+    LPF bgse_ritual_fx INT_VAR op = 13 mode = 4 END
 END
 
 // Append a self effect to a private creature without converting its other embedded effects.
@@ -1473,4 +1724,101 @@ MoveToPoint([635.1106])~
     END
     EXTEND_TOP ~%area%.bcs~ ~bgse/scripts/bgse2619.baf~
   END
+END
+
+// A complete arcane book owns the known list too, including unmemorized spells
+// and levels above the new cap. Collect names before WeiDU moves the tables.
+DEFINE_PATCH_FUNCTION bgse_chapter7_wizard
+  INT_VAR level = 0 fighter = 0 kit = 0 xp = 0 bonus = 0
+  STR_VAR cre = ~~ book = ~~
+BEGIN
+  WRITE_BYTE 0x273 ((fighter > 0) ? 7 : 1)
+  WRITE_BYTE 0x234 ((fighter > 0) ? fighter : level)
+  WRITE_BYTE 0x235 ((fighter > 0) ? level : 1)
+  WRITE_BYTE 0x236 1
+  WRITE_LONG 0x244 (kit BLSL 16)
+  PATCH_IF xp > 0 BEGIN WRITE_LONG 0x18 xp END
+  CLEAR_ARRAY arcane
+  READ_LONG 0x2a0 known
+  READ_LONG 0x2a4 count
+  FOR (i = 0; i < count; ++i) BEGIN
+    SET at = known + 12 * i
+    PATCH_IF SHORT_AT (at + 10) = 1 BEGIN
+      READ_ASCII at spell (8) NULL
+      SET $arcane(~%spell%~) = 1
+    END
+  END
+  READ_LONG 0x2a8 info
+  READ_LONG 0x2ac rows
+  READ_LONG 0x2b0 memorized
+  FOR (i = 0; i < rows; ++i) BEGIN
+    SET at = info + 16 * i
+    PATCH_IF SHORT_AT (at + 6) = 1 BEGIN
+      READ_LONG (at + 8) first
+      READ_LONG (at + 12) count
+      FOR (j = first; j < first + count; ++j) BEGIN
+        READ_ASCII (memorized + 12 * j) spell (8) NULL
+        SET $arcane(~%spell%~) = 1
+      END
+    END
+  END
+  PHP_EACH arcane AS spell => unused BEGIN
+    REMOVE_MEMORIZED_SPELL ~%spell%~
+    REMOVE_KNOWN_SPELL ~%spell%~
+  END
+  LPF bgse_encounter_book STR_VAR cre = EVAL ~%cre%~ book = EVAL ~%book%~ END
+  READ_LONG 0x2a8 info
+  READ_LONG 0x2ac rows
+  FOR (i = 0; i < rows; ++i) BEGIN
+    SET at = info + 16 * i
+    PATCH_IF SHORT_AT (at + 6) = 1 BEGIN
+      READ_LONG (at + 12) count
+      WRITE_SHORT (at + 2) count
+      WRITE_SHORT (at + 4) count
+    END
+  END
+  // The game recomputes slots from class, level and specialization. Supply only
+  // the extra slots needed by the designed book (bit 0 = first level).
+  LPF DELETE_EFFECT INT_VAR match_opcode = 42 silent = 1 END
+  PATCH_IF bonus > 0 BEGIN
+    LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 1 parameter2 = bonus END
+  END
+END
+
+// The temple owns every potion stack, including SCS's random and undroppable
+// copies. Remove the whole family before the fixed loadouts go in.
+DEFINE_PATCH_FUNCTION bgse_temple_supplies
+BEGIN
+  CLEAR_ARRAY supplies
+  READ_LONG 0x2bc items
+  READ_LONG 0x2c0 count
+  FOR (i = 0; i < count; ++i) BEGIN
+    READ_ASCII (items + 20 * i) item (8) NULL
+    TO_UPPER item
+    PATCH_IF (~%item%~ STRING_MATCHES_REGEXP ~^DW#\(RND\|PTN\).*~ = 0) BEGIN
+      SET $supplies(~%item%~) = 1
+    END
+  END
+  PHP_EACH supplies AS item => unused BEGIN REMOVE_CRE_ITEM ~%item%~ END
+END
+
+// Keep spell-state records (109/110) and custom stats. The low word identifies
+// a proficiency, even for an increment-mode effect.
+DEFINE_PATCH_FUNCTION bgse_sarevok_proficiencies
+BEGIN
+  READ_BYTE 0x33 wide
+  READ_LONG 0x2c4 effects
+  READ_LONG 0x2c8 count
+  FOR (i = 0; i < count; ++i) BEGIN
+    SET at = effects + i * (wide ? 0x108 : 0x30)
+    READ_SHORT (at + (wide ? 8 : 0)) opcode
+    SET param = at + (wide ? 0x18 : 8)
+    READ_SHORT param stat
+    PATCH_IF opcode = 233 AND ((stat >= 89 AND stat <= 108) OR (stat >= 111 AND stat <= 115)) BEGIN
+      WRITE_LONG param 93
+    END
+  END
+  LPF DELETE_EFFECT INT_VAR match_opcode = 233 match_parameter2 = 93 silent = 1 END
+  LPF bgse_encounter_effect INT_VAR opcode = 233 parameter1 = 5 parameter2 = 93 END
+  LPF bgse_encounter_effect INT_VAR opcode = 233 parameter1 = 2 parameter2 = 111 END
 END
