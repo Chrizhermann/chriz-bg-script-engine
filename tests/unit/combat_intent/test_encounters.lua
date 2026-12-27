@@ -14,7 +14,7 @@ for resref,o in pairs(encounters.ORDERS) do
     assert(orders.check(o),resref)
     count=count+1
 end
-assert(count==24)
+assert(count==30)
 for _,resref in ipairs({'TARNES','KARLAT','NEIRA','LAMALH','ZEELA','TELKA','MANEIR','MOLKAR','DRAKAR','HALACA','MORVIN'}) do
     local o=encounters.ORDERS[resref]
     assert(o.target=='protagonist' and o.bonus==encounters.LIGHT and not o.always,resref)
@@ -118,6 +118,39 @@ assert(encounters.ARENA_LOCKS.BG0615[1]=='Door0614' and encounters.ARENA_LOCKS.N
 assert(encounters.arenaLocks().BG0615[1]=='Door0614' and encounters.arenaLocks().NEWAREA==nil)
 assert(orders.check({wit='mastermind',witBonus=20,witFrom=4}))
 assert(not orders.check({wit='genius'}) and not orders.check({witBonus=80}) and not orders.check({witFrom=9}))
+
+-- Camp, mine and Iron Throne command roles. The aggressive openings begin on Hard.
+local o=encounters.orders()
+assert(o.TAUGOS.leader and o.ARDENO.deputy and o.TAUGOS.openerFrom==4 and o.TAUGOS.opener[1]=='POTN28')
+local potion={effect={roles={buff={who={self=true}}}},uses=1}
+local camp={frame={self={id=13,guard={}}},opener={steps=o.TAUGOS.opener,next=1},
+    items={{resref='POTN28',abilities={potion}}}}
+local drink=orders.openerStep(camp,{})
+assert(drink.step==1 and drink.option.use and choices.response(drink.option)=='UseItem("POTN28",Myself)')
+camp.opener.next=2
+assert(orders.openerStep(camp,{})==nil)
+camp.opener.next=1
+camp.frame.self.guard.sources={POTN28=true}
+assert(orders.openerStep(camp,{})==nil)
+camp.frame.self.guard.sources=nil
+potion.uses=0
+assert(orders.openerStep(camp,{})==nil)
+camp.items={}
+assert(orders.openerStep(camp,{})==nil)
+assert(o.HAREIS.leader and o.HAREIS.openerFrom==4)
+assert(table.concat(o.HAREIS.opener[1],',')=='SPWI508,SPWI411,SPWI302')
+assert(table.concat(o.HAREIS.sequencers.minor,',')=='SPWI118,SPWI106')
+assert(o.ZHALIM.leader and o.ZHALIM.talkPrep[1]=='buff-potion' and o.ZHALIM.talkFrom==4)
+assert(o.NAAMAN.deputy and o.NAAMAN.openerFrom==4 and table.concat(o.NAAMAN.opener[1],',')=='SPWI302,SPWI312')
+
+local nest=o.CENTEO
+assert(nest.guard and nest.ruthless and nest.talkFrom==4 and nest.openerFrom==4)
+for i,res in ipairs({'SPWI408','SPWI212'}) do
+    assert(nest.talkPrep[i].cast==res and nest.talkPrep[i].spend==res)
+end
+assert(table.concat(nest.opener[1],',')=='SPWI412,SPWI215,SPWI312' and nest.opener[2]=='SPWI215')
+assert(locks.BG5506==nil and locks.BG0125[1]=='DOOR0123' and locks.AR0125[1]=='DOOR0123')
+require('tests.unit.combat_intent.test_dispel_arrow')
 groups=groups+1
 
 return groups

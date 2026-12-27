@@ -347,7 +347,7 @@ def _spells(data: bytes, table: int):
 
 
 def _fake_game(root: Path, eeex: bool = True, lua_trigger: bool = True, fiend_teleport: bool = True,
-               times=None) -> None:
+               times=None, game=None) -> None:
     (root / 'data').mkdir(parents=True)
     (root / 'override').mkdir()
     (root / 'lang/en_us').mkdir(parents=True)
@@ -355,12 +355,16 @@ def _fake_game(root: Path, eeex: bool = True, lua_trigger: bool = True, fiend_te
     action = ACTION + '472 EEex_LuaAction(S:Chunk*)\n'
     gtimes = 'IDS V1.0\n' + ''.join(f'{seconds} {name}\n' for name, seconds in (times or GTIMES).items())
     resources = [('TRIGGER', trigger), ('ACTION', action)] + sorted({**IDS, 'GTIMES': gtimes}.items())
+    markers = {None: (), 'bgee': ('OH1000',), 'bg2ee': ('OH6000',), 'eet': ('OH1000', 'OH6000')}[game]
+    resources.extend((name, 'AREAV1.0') for name in markers)
+    if game == 'eet':
+        (root / 'override/eet.flag').write_bytes(b'EET')
     table_offset = 0x14
     payload_offset = table_offset + len(resources) * 0x10
     payload, entries = bytearray(), bytearray()
-    for index, (_, text) in enumerate(resources):
+    for index, (name, text) in enumerate(resources):
         data = text.encode('ascii')
-        entries += struct.pack('<IIIHH', index, payload_offset + len(payload), len(data), 1008, 0)
+        entries += struct.pack('<IIIHH', index, payload_offset + len(payload), len(data), 1010 if name in markers else 1008, 0)
         payload += data
     bif = b'BIFFV1  ' + struct.pack('<III', len(resources), 0, table_offset) + entries + payload
     (root / 'data/bgse-test.bif').write_bytes(bif)
@@ -370,7 +374,7 @@ def _fake_game(root: Path, eeex: bool = True, lua_trigger: bool = True, fiend_te
     key = b'KEY V1  ' + struct.pack('<IIII', 1, len(resources), bif_offset, res_offset)
     key += struct.pack('<IIHH', len(bif), name_offset, len(bif_name), 0)
     for index, (name, _) in enumerate(resources):
-        key += struct.pack('<8sHI', name.encode('ascii').ljust(8, b'\x00'), 1008, index)
+        key += struct.pack('<8sHI', name.encode('ascii').ljust(8, b'\x00'), 1010 if name in markers else 1008, index)
     (root / 'chitin.key').write_bytes(key + bif_name)
     tlk = _tlk(['', 'Its description', 'Fiendish Teleport'])
     (root / 'dialog.tlk').write_bytes(tlk)
@@ -1301,7 +1305,7 @@ def test_boss02_encounters_overwrite_slots_unslotted_items_talks_and_mulahey_wav
         s = bytearray(_spl(1))
         struct.pack_into('<I', s, 0x34, 1)
         (tmp_path / f'override/{res}.SPL').write_bytes(bytes(s))
-    for item in ('AROW08', 'AROW09', 'AROW04', 'AROW01', 'AROW10', 'POTN09', 'POTN08', 'POTN14'):
+    for item in ('AROW08', 'AROW09', 'AROW04', 'AROW01', 'AROW10', 'POTN09', 'POTN08', 'POTN14', 'POTN28'):
         (tmp_path / f'override/{item}.ITM').write_bytes(b'ITM V1  ' + bytes(0x72 - 8))
 
     mulahe_book = {(0, 3): ['SPPR312', 'SPPR312', 'SPPR308', 'SPPR316'] if variant == 'plain' else ['SPPR314']}
@@ -1321,6 +1325,13 @@ def test_boss02_encounters_overwrite_slots_unslotted_items_talks_and_mulahey_wav
                    [('POTN08', 18, 1), ('POTN08', 19, 1), ('POTN09', 20, 3)])
     venkt_book = {(1, 1): ['SPWI118', 'SPWI104', 'SPWI116', 'SPWI116', 'SPWI114'] if variant == 'plain' else ['SPWI114']}
     (tmp_path / 'override/VENKT.CRE').write_bytes(_book_cre(venkt_book, 9, venkt_items))
+    (tmp_path / 'override/TAUGOS.CRE').write_bytes(_patch_cre(
+        _book_cre({}, items=[('POTN28' if variant == 'plain' else 'MISC01', 18), ('POTN27', 19)]),
+        scripts=['DW#TAUG', 'BANDIT', '', '', 'DW1MELGE']))
+    ardeno_items = [('COMPS01', 9), ('SW1H01', 21 if variant == 'plain' else None)]
+    if variant == 'edited':
+        ardeno_items.extend(('MISC01', slot) for slot in range(21, 37))
+    (tmp_path / 'override/ARDENO.CRE').write_bytes(_book_cre({}, items=ardeno_items))
     (tmp_path / 'override/GENTHO.CRE').write_bytes(_book_cre({}, 13, []))
 
     before = _snapshot(tmp_path)
@@ -1357,6 +1368,18 @@ def test_boss02_encounters_overwrite_slots_unslotted_items_talks_and_mulahey_wav
     vwords = struct.unpack_from('<40H', venkt, vslot)
     assert struct.unpack_from('<H', venkt, vitem + 20 * vwords[20] + 10)[0] == 1
     assert _items_of(installed['override/gentho.cre'])[21] == 'POTN14'
+    taugos = installed['override/taugos.cre']
+    assert taugos[0x248:0x270] == before['override/taugos.cre'][0x248:0x270]
+    assert _items_of(taugos) == {18: 'POTN28', 19: 'POTN27'}
+    ardeno = installed['override/ardeno.cre']
+    assert _items_of(ardeno)[9] == 'COMPS01' and b'SW1H01' in ardeno
+    assert {'POTN08', 'POTN09'} <= set(_items_of(ardeno).values())
+    for cre, potions in ((taugos, {'POTN28'}), (ardeno, {'POTN08', 'POTN09'})):
+        slots, items = struct.unpack_from('<II', cre, 0x2b8)
+        for slot, item in _items_of(cre).items():
+            if item in potions:
+                index = struct.unpack_from('<H', cre, slots + 2 * slot)[0]
+                assert struct.unpack_from('<H', cre, items + 20 * index + 10)[0] == 1
 
     _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
     assert _snapshot(tmp_path) == installed
@@ -1462,6 +1485,83 @@ def _itm_file(*, flags: int = 0x2C, usab3: int = 0x2F, ab_cnt: int = 1, eq_effec
     return bytes(head + abilities + all_fx)
 
 
+@pytest.mark.parametrize('variant', ['vanilla', 'edited', 'magic', 'no-dispel', 'absent'])
+def test_dispel_arrow_only_replaces_ranged_dispels(tmp_path: Path, variant: str) -> None:
+    _fake_game(tmp_path)
+    dispel = _fx_v1(58, 2)
+    other = _fx_v1(146, 2, res='ONHIT', p2=2)
+    ranged = [dispel] if variant != 'no-dispel' else [other]
+    if variant == 'edited':
+        ranged = [other, _fx_v1(58, 1, -7, 5, 9, 15, 'OLD', 14, 3, 8, 1), dispel, other]
+    last = [_fx_v1(402, 2, res='cbmarow')] if variant == 'magic' else [other]
+    data = bytearray(_itm_file(flags=0x6c, ab_cnt=3, eq_effects=[dispel], hdr_effects=[[dispel], ranged, last]))
+    data[0x72 + 56] = data[0x72 + 112] = 2
+    if variant != 'absent':
+        (tmp_path / 'override/AROW07.ITM').write_bytes(data)
+    before = _snapshot(tmp_path)
+    output = _install(tmp_path, '--force-install-list', '0')
+    installed = _snapshot(tmp_path)
+    arrow = installed.get('override/arow07.itm')
+    if variant == 'absent':
+        assert arrow is None and output.count('AROW07.ITM is not in this game') == 1
+    elif variant in ('magic', 'no-dispel'):
+        assert arrow == data
+    else:
+        fx = parse_itm(arrow, 'AROW07')
+        a, b, c = fx['abilities']
+        assert fx['equipping'][0]['opcode'] == a['effects'][0]['opcode'] == 58
+        assert [e['res'] for e in c['effects']] == ['ONHIT']
+        expected = ['ONHIT', 'BGSEARW', 'ONHIT'] if variant == 'edited' else ['BGSEARW']
+        assert [e['res'] for e in b['effects']] == expected
+        pos = struct.unpack_from('<I', arrow, 0x6a)[0] + (2 + expected.index('BGSEARW')) * 48
+        assert arrow[pos:pos + 48] == _fx_v1(402, 2, res='BGSEARW', resist=2)
+    _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+    assert _snapshot(tmp_path) == installed
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize('game', ['bgee', 'eet', 'bg2ee'])
+def test_party_required_entrances(tmp_path: Path, game: str) -> None:
+    _fake_game(tmp_path, game=game)
+    routes = {'5404': ['5405'], '1900': ['1901'], '2100': ['2101'], '1802': ['1803'],
+              '0614': ['0615', '0615'], '0621': ['0615'], '1008': ['1009', '1010'], '1010': ['1009'],
+              '1009': ['1010'], '1503': ['1504'], '0514': ['0506', '0516'], '1003': ['1002'],
+              '0123': ['0125'], '0200': ['0108'], '0109': ['0108'], '0111': ['0108'],
+              '0108': ['0109', '0111'], '9999': []}
+    expected = {}
+    for prefix in ('BG', 'AR'):
+        for source, destinations in routes.items():
+            entries = [(2, prefix.lower() + d, 0x80000200) for d in destinations]
+            entries += [(2, prefix + '5506', 0), (1, prefix + '0125', 0), (2, 'ZZ0125', 1),
+                        (2, prefix + '0125', 0x804), (2, prefix + '9999', 8)]
+            if source != '0123':
+                entries.append((2, prefix + '0125', 0))
+            area = bytearray(0x184 + 0xc4 * len(entries))
+            area[:8] = b'AREAV1.0'
+            struct.pack_into('<HI', area, 0x5a, len(entries), 0x184)
+            for i, (kind, dest, flags) in enumerate(entries):
+                off = 0x184 + 0xc4 * i
+                struct.pack_into('<32sH', area, off, b'OtherName', kind)
+                struct.pack_into('<8s', area, off + 0x38, dest.encode('ascii'))
+                struct.pack_into('<I', area, off + 0x60, flags)
+            name = f'override/{prefix}{source}.are'
+            (tmp_path / name).write_bytes(area)
+            if (game, prefix) in [('bgee', 'AR'), ('eet', 'BG')]:
+                for i in range(len(destinations)):
+                    area[0x184 + 0xc4 * i + 0x60] |= 4
+            expected[name.lower()] = bytes(area)
+    before = _snapshot(tmp_path)
+    _install(tmp_path, '--force-install-list', '0')
+    installed = _snapshot(tmp_path)
+    for name, wanted in expected.items():
+        assert installed[name] == wanted, name
+    _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+    assert _snapshot(tmp_path) == installed
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize('variant', ['plain', 'edited'])
 def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     _fake_game(tmp_path)
@@ -1517,11 +1617,12 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     _run(tmp_path, 'fixture/boss03.tp2', '--force-install-list', '0')
 
     wiz_by_lvl = {
-        1: ('SPWI101', 'SPWI103', 'SPWI106', 'SPWI112', 'SPWI114', 'SPWI118'),
-        2: ('SPWI201', 'SPWI204', 'SPWI205', 'SPWI211', 'SPWI212', 'SPWI219'),
-        3: ('SPWI302', 'SPWI303', 'SPWI304', 'SPWI305', 'SPWI306', 'SPWI308', 'SPWI311', 'SPWI312', 'SPWI318', 'SPWI319'),
-        4: ('SPWI402', 'SPWI404', 'SPWI406', 'SPWI408', 'SPWI412'),
-        5: ('SPWI503', 'SPWI512', 'SPWI522', 'SPWI523', 'SPWI524'),
+        1: ('SPWI101', 'SPWI103', 'SPWI106', 'SPWI112', 'SPWI114', 'SPWI116', 'SPWI118'),
+        2: ('SPWI201', 'SPWI204', 'SPWI205', 'SPWI206', 'SPWI211', 'SPWI212', 'SPWI215', 'SPWI219'),
+        3: ('SPWI302', 'SPWI303', 'SPWI304', 'SPWI305', 'SPWI306', 'SPWI308', 'SPWI311', 'SPWI312',
+            'SPWI316', 'SPWI318', 'SPWI319'),
+        4: ('SPWI402', 'SPWI404', 'SPWI406', 'SPWI408', 'SPWI411', 'SPWI412'),
+        5: ('SPWI503', 'SPWI508', 'SPWI512', 'SPWI522', 'SPWI523', 'SPWI524'),
     }
     for lvl, names in wiz_by_lvl.items():
         for res in names:
@@ -1549,7 +1650,7 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     for res in ('DW#MS11', 'DW#MS4'):
         (tmp_path / f'override/{res}.SPL').write_bytes(_spl(4))
 
-    for item in ('WAND06', 'WAND07', 'WAND11', 'SCRL1O', 'POTN08', 'POTN14', 'BRAC02', 'DW#SWD02'):
+    for item in ('WAND06', 'WAND07', 'WAND11', 'SCRL1O', 'POTN08', 'POTN09', 'POTN14', 'BRAC02', 'DW#SWD02'):
         (tmp_path / f'override/{item}.ITM').write_bytes(b'ITM V1  ' + bytes(0x72 - 8))
     if variant == 'plain':
         sw1h44 = _itm_file(flags=0x2C, usab3=0x2F, ab_cnt=1)
@@ -1567,8 +1668,11 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     (tmp_path / 'override/CENTEO.CRE').write_bytes(_patch_cre(
         _book_cre(cent_book, items=cent_items, name='CENTEOL'),
         cls=3 if variant == 'plain' else 2, hp=30 if variant == 'plain' else 99,
-        scripts=['CENTEOL', '', '', '', ''] if variant == 'plain' else ['', '', 'CENTEOL', '', ''],
+        scripts=['CIT', 'CENTEOL', '', '', 'DW1MELGE'] if variant == 'plain' else ['', '', 'CENTEOL', '', 'EDITED'],
     ))
+    (tmp_path / 'override/HAREIS.CRE').write_bytes(_book_cre(
+        {(2, 1): ['DW#MS11'], (1, 1): ['SPWI101']},
+        items=[('SCRL1I', None if variant == 'plain' else 18), ('DAGG01', None), ('POTN26', 20)]))
 
     nat_items = [('SCRL1O', 18, 1)] if variant == 'plain' else [('SCRL1O', 18, 1), ('SCRL1O', None, 1)]
     nat_book = {(2, 1): ['DW#MS11']} if variant == 'plain' else {(2, 1): ['DW#MS11', 'DW#MS4'], (1, 1): ['SPWI101']}
@@ -1588,12 +1692,13 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
 
     dava_book = {} if variant == 'plain' else {(1, 3): ['SPWI302', 'SPWI302'], (1, 5): ['SPWI503']}
     (tmp_path / 'override/DAVAEO.CRE').write_bytes(_patch_cre(
-        _book_cre(dava_book, name='Davaeorn'),
+        _book_cre(dava_book, items=[('WAND02', None if variant == 'plain' else 18), ('MAGE05', 4)], name='Davaeorn'),
         scripts=['DAVAEORN', '', '', '', ''] if variant == 'plain' else ['', 'DAVAEORN', '', '', ''],
     ))
 
-    (tmp_path / 'override/ZHALIM.CRE').write_bytes(_cre(
-        ['', 'ZHALIMAR', '', '', ''] if variant == 'plain' else ['', '', 'ZHALIMAR', '', ''], [], name='ZHALIMAR',
+    (tmp_path / 'override/ZHALIM.CRE').write_bytes(_patch_cre(
+        _book_cre({}, items=[] if variant == 'plain' else [('POTN09', 19)], name='ZHALIMAR'),
+        scripts=['', 'ZHALIMAR', '', '', ''] if variant == 'plain' else ['', '', 'ZHALIMAR', '', ''],
     ))
     alai_items = [('WAND07', 18, 5)] if variant == 'plain' else [('WAND07', 3, 5), ('WAND07', None, 2)]
     (tmp_path / 'override/ALAI.CRE').write_bytes(_patch_cre(
@@ -1629,12 +1734,16 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     assert centeo[0x273] == 1
     assert struct.unpack_from('<HH', centeo, 0x24) == (54, 54)
     assert 'WAND06' not in _items_of(centeo).values()
+    assert centeo[0x268:0x270] == b'BGSECENF'
+    assert b"['bgsecenf']='auto'," in installed['override/m_bgsehk.lua']
+    fallback = _decompile(tmp_path, ['BGSECENF'])['BGSECENF']
+    assert fallback.index('BGSE_Claim') < fallback.index('AttackReevaluate(NearestEnemyOf(Myself),30)')
     assert b'BGSECENT' in centeo[0x248:0x270] and b'CENTEOL' not in centeo[0x248:0x270]
     assert _decompile(tmp_path, ['BGSECENT'])['BGSECENT'] == hook_rule.patch_talk(cent_src, 'BGSECENT', own=True)[0]
     cbook = {k: Counter(v) for k, v in _book_of(centeo)[0].items()}
     assert cbook == {
         (1, 1): Counter(['SPWI112', 'SPWI112', 'SPWI106', 'SPWI118', 'SPWI118']),
-        (1, 2): Counter(['SPWI211', 'SPWI205', 'SPWI212', 'SPWI212']),
+        (1, 2): Counter(['SPWI215', 'SPWI215', 'SPWI211', 'SPWI205', 'SPWI212']),
         (1, 3): Counter(['SPWI312', 'SPWI303', 'SPWI311']),
         (1, 4): Counter(['SPWI412', 'SPWI408']),
     }, cbook
@@ -1642,6 +1751,17 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     bg2101_baf = _decompile(tmp_path, ['BG2101'])['BG2101']
     assert 'BGSE_Spidph' in bg2101_baf and 'CreateCreature("SPIDPH",[649.269],S)' in bg2101_baf
 
+    hareis = installed['override/hareis.cre']
+    assert b'SCRL1I' not in hareis and b'DAGG01' in hareis
+    assert {'POTN08', 'POTN26'} <= set(_items_of(hareis).values())
+    assert {k: Counter(v) for k, v in _book_of(hareis)[0].items()} == {
+        (1, 1): Counter(['SPWI116', 'SPWI116', 'SPWI106', 'SPWI118', 'SPWI114']),
+        (1, 2): Counter(['SPWI219', 'SPWI212', 'SPWI212', 'SPWI206']),
+        (1, 3): Counter(['SPWI316', 'SPWI312', 'SPWI311', 'SPWI302']),
+        (1, 4): Counter(['SPWI411', 'SPWI411', 'SPWI406']),
+        (1, 5): Counter(['SPWI508', 'SPWI508']),
+        (2, 1): Counter(['DW#MS11']),
+    }
     natash = installed['override/natash.cre']
     assert 'SCRL1O' not in _items_of(natash).values()
     assert 'POTN08' in _items_of(natash).values()
@@ -1710,6 +1830,9 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     assert 'not (BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true)' in dava_baf
     assert "['bgsedava']='auto'," in installed['override/m_bgsehk.lua'].decode('ascii')
     davaeo = installed['override/davaeo.cre']
+    assert _items_of(davaeo)[4] == 'MAGE05'
+    for enemy in ('centeo', 'davaeo', 'alai', 'aasim'):
+        assert b'WAND' not in installed[f'override/{enemy}.cre']
     assert b'BGSEDAVA' in davaeo[0x248:0x270] and b'DAVAEORN' not in davaeo[0x248:0x270]
     dbook = {k: Counter(v) for k, v in _book_of(davaeo)[0].items()}
     assert {k: dbook[k] for k in ((1, 3), (1, 4), (1, 5))} == {
@@ -1719,6 +1842,7 @@ def test_boss03_encounters_and_resources(tmp_path: Path, variant: str) -> None:
     }, dbook
 
     zhalim = installed['override/zhalim.cre']
+    assert list(_items_of(zhalim).values()).count('POTN09') == 1
     assert b'BGSEZHAL' in zhalim[0x248:0x270] and b'ZHALIMAR' not in zhalim[0x248:0x270]
     assert _decompile(tmp_path, ['BGSEZHAL'])['BGSEZHAL'] == hook_rule.patch_talk(zhal_src, 'BGSEZHAL', own=True)[0]
 

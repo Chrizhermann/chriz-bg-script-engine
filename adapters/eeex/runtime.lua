@@ -7,6 +7,7 @@
 local hook=require('adapters.eeex.hook')
 local director=require('adapters.eeex.director')
 local choice=require('adapters.eeex.choice')
+local dispelArrow=require('adapters.eeex.dispel_arrow')
 local ui=require('adapters.eeex.ui')
 local arena=require('adapters.eeex.arena')
 local respawn=require('adapters.eeex.respawn')
@@ -58,6 +59,7 @@ local function tacticDefaults(g)
     }
 end
 function M.install(g,options)
+    dispelArrow.install(g)
     options=options or {}
     local tacticsState=tacticDefaults(g)
     local startupErrors={}

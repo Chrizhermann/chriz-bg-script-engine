@@ -56,7 +56,8 @@
 -- order, each a spell or item (its file), a list of them (the best counts), or {watch=seconds}, a
 -- moment's wait while the creature is invisible. At each decision the first step left with a choice
 -- worth making (allowed, and worth more than it costs) is taken, and the steps before it are passed
--- over; a step not worth making now waits. The adapter keeps which step comes next (input.opener), for
+-- over; a step not worth making now waits. Explicit Fortitude orders also allow the unscored
+-- Constitution bonus described below. The adapter keeps which step comes next (input.opener), for
 -- at most openerSeconds from the creature's first decision in sight of an enemy.
 --
 -- companion names the creature that comes with this one when its cutscene asks (Christopher, 2026-11-04,
@@ -275,6 +276,24 @@ function M.keep(input,options,swings)
 end
 
 local UNSEEN=targeting.STATE.invisible+targeting.STATE.improvedInvisible
+-- Taurgosz's explicit Fortitude opener. The defence ranking prices damage prevented and
+-- damage dealt, so a Constitution-only potion never gets an option. Use the carried charge
+-- through the usual item action, at the usual opener step after the aura and escape checks.
+local function fortitude(input,self)
+    if not self or self.guard==false then return end
+    local guard=self.guard or {}
+    if (guard.sources and guard.sources.POTN28) or (guard.recast and guard.recast.POTN28) then return end
+    for _,it in ipairs(input.items or {}) do
+        if it.resref=='POTN28' then
+            local a=it.abilities and it.abilities[1]
+            local buff=a and a.effect and a.effect.roles and a.effect.roles.buff
+            if buff and buff.who and buff.who.self and (a.uses==nil or a.uses>0) then
+                return {resref=it.resref,kind='defence',mode='self',self=true,use=true,
+                    hits={self.id},worth=0,cost=0,score=0,speed=0,slack=0}
+            end
+        end
+    end
+end
 -- The step of the creature's opener to take now (input.opener: {steps, next, the number of the step
 -- left first}): {option=the best of options a spell or item step offers that is worth more than it
 -- costs, step=its number}, or {watch=seconds, step=its number} while the creature is invisible
@@ -296,6 +315,7 @@ function M.openerStep(input,options)
                 if type(c)=='table' and type(c.resref)=='string' and names[c.resref:upper()] and number(c.score) and
                     c.score>0 and (not best or c.score>best.score) then best=c end
             end
+            if not best and s=='POTN28' then best=fortitude(input,self) end
             if best then return {option=best,step=k} end
         end
     end

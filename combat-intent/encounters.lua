@@ -57,9 +57,15 @@ M.ORDERS={
     -- expects an attack, so Venkt holds back SCS's short combat prebuffs and wears only his long Armor
     -- (SPWI102); when the outdoor camp alarm brings him out into BG1900 two rounds in, he steps out fully
     -- prepared. From Hard he opens with Remove Magic or Monster Summoning I; Britik guards the tent post.
+    TAUGOS={leader=true,opener={'POTN28'},openerFrom=4},
+    ARDENO={deputy=true},
     VENKT={noPrepIn={'BG1901','AR1901'},prebuff={{cast='SPWI102',spend='SPWI102'}},prebuffFrom=2,
         opener={{'SPWI302','SPWI309'}},openerFrom=4},
     BRITIK={guard=true},
+    -- Centeol holds her nest. Her spiders can fight inside her Web.
+    CENTEO={guard=true,ruthless=true,
+        talkPrep={{cast='SPWI408',spend='SPWI408'},{cast='SPWI212',spend='SPWI212'}},talkFrom=4,
+        opener={{'SPWI412','SPWI215','SPWI312'},'SPWI215'},openerFrom=4},
     -- Drasus, Genthore, Kysus & Rezdan, Cloakwood Mine entrance (BOSS-02, 2026-11-12): full Iron Throne
     -- guard prebuffs stay. From Hard, Drasus drinks his battle potion before speaking (BGSEDRAS), Genthore
     -- drinks his Oil of Speed on round 1, Rezdan opens with Chaos or Glitterdust, and Kysus opens with
@@ -69,6 +75,9 @@ M.ORDERS={
     GENTHO={opener={'POTN14'},openerFrom=4},
     REZDAN={opener={{'SPWI508','SPWI224'}},openerFrom=4},
     KYSUS={opener={{'SPWI302','SPWI312','SPWI504'},'DW#MS0'},openerFrom=4},
+    -- Hareishan leads the mine guards and prepares Chromatic Orb and Blindness together.
+    HAREIS={leader=true,opener={{'SPWI508','SPWI411','SPWI302'}},openerFrom=4,
+        sequencers={minor={'SPWI118','SPWI106'}}},
     -- Natasha, Cloakwood Mines L3 (BOSS-03, 2026-11-13): ruthless Invoker who fires AoE spells even when
     -- prison guards stand in the blast, backed by a twin Snilloc's Snowball Swarm Minor Sequencer.
     NATASH={ruthless=true,sequencers={minor={'SPWI204','SPWI204'}}},
@@ -80,6 +89,8 @@ M.ORDERS={
     DAVAEO={prebuff={{cast='BGSE516P',spend='SPWI516'}},prebuffFrom=4},
     -- Iron Throne top floor, Baldur's Gate (BOSS-03, 2026-11-13): from Core, Alai hastes the team and Diyab
     -- lays down Protection from Evil 10' Radius and Defensive Harmony.
+    ZHALIM={leader=true,talkPrep={'buff-potion'},talkFrom=4},
+    NAAMAN={deputy=true,opener={{'SPWI302','SPWI312'}},openerFrom=4},
     ALAI={talkPrep={{cast='SPWI305',spend='SPWI305'}},talkFrom=3,
         prebuff={{cast='SPWI305',spend='SPWI305'}},prebuffFrom=3},
     DIYAB={talkPrep={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},talkFrom=3,
@@ -87,7 +98,7 @@ M.ORDERS={
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
--- plus standalone BG:EE AR5405/AR1803/AR0615/AR2101). String entries match travel triggers
+-- plus non-colliding standalone BG:EE aliases). String entries match travel triggers
 -- (type 2); {name=..., type=1} entries match explicit script portals (e.g. Watcher's Keep / Odamaron).
 M.ARENA_LOCKS={
     -- BG1 (EET BG* + non-colliding standalone BG:EE aliases)
@@ -106,8 +117,8 @@ M.ARENA_LOCKS={
     BG0506={'DOOR0514'},
     BG0516={'DOOR0514'},
     BG1002={'DOOR1003'},
-    BG5506={'DOOR2619','DOOR2626'},
     BG0125={'DOOR0123'},
+    AR0125={'DOOR0123'},
     BG0108={'DOOR0200','DOOR0109A','DOOR0109B','DOOR0111'},
     -- Siege of Dragonspear (excludes mass battles BD2000/BD3000/BD4000/BD4300)
     BD1200={'TRANBD1100'},

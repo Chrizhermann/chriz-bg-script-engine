@@ -4,6 +4,11 @@
 // entry adds what it changed to bgse_designed, its dialogue lines to bgse_lines and the creatures it makes to
 // bgse_new.
 
+LAF bgse_patch_dispel_arrow END
+ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
+  LAF bgse_require_party_entrances END
+END
+
 // 2. Silke, Beregost (Christopher, 2026-11-03 and 2026-11-04): she plans the ambush herself, so when her
 // "thugs" arrive she is given and drinks her Potion of Invulnerability and casts Mirror Image in sight of the party,
 // before it chooses. Garrick warns of her songs at the end of his offer, before the party meets her.
@@ -131,7 +136,18 @@ OUTER_SET bgse_designed += bgse_changed
 // 9. Bandit Camp & Tazok's tent (BOSS-02, Christopher 2026-11-12): Venkt replaces short-duration Shield with
 // 9-hour Armor (SPWI102) in his 1st-level book and gets his unslotted third Extra Healing Potion in QUICK3;
 // inside Tazok's tent he wears only Armor (combat-intent/encounters.lua), while outside on the camp alarm he
-// prepares fully.
+// prepares fully. Give Taurgosz one ready Fortitude charge in his first quick slot. Ardenor gets
+// Healing and Heroism without changing his weapons. The exterior alarm and confrontation stay intact.
+LAF bgse_encounter
+  STR_VAR cre = ~taugos~
+          slots = ~QUICK1:POTN28:1~
+  RET bgse_changed END
+OUTER_SET bgse_designed += bgse_changed
+LAF bgse_encounter
+  STR_VAR cre = ~ardeno~
+          carries = ~POTN08 POTN09~
+  RET bgse_changed END
+OUTER_SET bgse_designed += bgse_changed
 LAF bgse_encounter
   STR_VAR cre = ~venkt~
           book = ~wizard1=SPWI118,SPWI104,SPWI116,SPWI116,SPWI102~
@@ -154,13 +170,18 @@ OUTER_SET bgse_designed += bgse_changed
 
 // 11. Centeol, Cloakwood spider nest (BOSS-03, Christopher 2026-11-13): set as Mage at 54 HP without
 // WAND06 (dropped wand); a Hard+ Phase Spider joins from behind once Centeol turns hostile.
+// A private default lets the class-based hook use her mage book without changing the shared fighter script.
+ACTION_IF FILE_EXISTS_IN_GAME ~centeo.cre~ BEGIN
+  COMPILE ~bgse/scripts/bgsecenf.baf~
+END
 LAF bgse_encounter
   INT_VAR class = 1
           hp = 54
   STR_VAR cre = ~centeo~
+          default = ~BGSECENF~
           remove_items = ~WAND06~
           talk = ~CENTEOL>BGSECENT~
-          book = ~wizard1=SPWI112,SPWI112,SPWI106,SPWI118,SPWI118 wizard2=SPWI211,SPWI205,SPWI212,SPWI212 wizard3=SPWI312,SPWI303,SPWI311 wizard4=SPWI412,SPWI408~
+          book = ~wizard1=SPWI112,SPWI112,SPWI106,SPWI118,SPWI118 wizard2=SPWI215,SPWI215,SPWI211,SPWI205,SPWI212 wizard3=SPWI312,SPWI303,SPWI311 wizard4=SPWI412,SPWI408~
   RET bgse_changed END
 OUTER_SET bgse_designed += bgse_changed
 ACTION_IF (FILE_EXISTS_IN_GAME ~spidph.cre~) BEGIN
@@ -174,6 +195,15 @@ ACTION_IF (FILE_EXISTS_IN_GAME ~spidph.cre~) BEGIN
     EXTEND_TOP ~%bgse_cent_area%.bcs~ ~bgse/scripts/bgse2101.baf~
   END
 END
+
+// Hareishan keeps Mirror Image and Shield for her SCS fallback. The engine builds her offensive sequencer.
+LAF bgse_encounter
+  STR_VAR cre = ~hareis~
+          remove_items = ~SCRL1I~
+          carries = ~POTN08~
+          book = ~wizard1=SPWI116,SPWI116,SPWI106,SPWI118,SPWI114 wizard2=SPWI219,SPWI212,SPWI212,SPWI206 wizard3=SPWI316,SPWI312,SPWI311,SPWI302 wizard4=SPWI411,SPWI411,SPWI406 wizard5=SPWI508,SPWI508~
+  RET bgse_changed END
+OUTER_SET bgse_designed += bgse_changed
 
 // 12. Natasha, Cloakwood Mine L3 (BOSS-03, Christopher 2026-11-13): ruthless AoE mage carrying a Healing
 // potion in place of her unused scroll, using native L1-2 Minor Sequencer (DW#MS4) rather than DW#MS11.
@@ -307,6 +337,7 @@ ACTION_IF (FILE_EXISTS_IN_GAME ~spwi516.spl~) BEGIN
 END
 LAF bgse_encounter
   STR_VAR cre = ~davaeo~
+          remove_items = ~WAND02~
           book = ~wizard3=SPWI319,SPWI302,SPWI308,SPWI304,SPWI304,SPWI311 wizard4=SPWI408,SPWI406,SPWI402,SPWI402 wizard5=SPWI516,SPWI523,SPWI524,SPWI522~
   RET bgse_changed END
 OUTER_SET bgse_designed += bgse_changed
@@ -333,11 +364,12 @@ ACTION_IF (FILE_EXISTS_IN_GAME ~davaeorn.bcs~) AND (FILE_EXISTS_IN_GAME ~davaeo.
     END
 END
 
-// 15. Iron Throne top floor, Baldur's Gate (BOSS-03, Christopher 2026-11-13): pre-talk gate on Zhalimar,
+// 15. Iron Throne top floor, Baldur's Gate (BOSS-03, Christopher 2026-11-13): pre-talk Heroism on Zhalimar,
 // Alai & Aasim drop wands for real potions/bracers, Diyab & Naaman tune books, Gardus wields fine sword.
 LAF bgse_encounter
   STR_VAR cre = ~zhalim~
           talk = ~ZHALIMAR>BGSEZHAL~
+          carries = ~POTN09~
   RET bgse_changed END
 OUTER_SET bgse_designed += bgse_changed
 LAF bgse_encounter

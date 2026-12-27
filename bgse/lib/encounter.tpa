@@ -11,10 +11,11 @@
 //   (priest or wizard, and the spell level): those of that level go and these come, each as often as it
 //   is named and known once; other levels, kinds and the innate abilities stay;
 // - innates: list of innate spell resrefs (each occurrence memorized once, known once under innate);
-// - carries: items it gets in a free pack slot, or in the last pack slot when full, unless one of its
+// - carries: items it gets in a free pack slot, or the last unreserved slot when full, unless one of its
 //   inventory slots carries one already, as ~POTN10~;
 // - slots: exact items placed into named inventory slots (~SLOT:ITEM~ or ~SLOT:ITEM:CHARGES~, such as
 //   ~QUIVER1:AROW08:20~ or ~QUICK3:POTN08:1~), overwriting whatever stood in that slot;
+// - default: the script for its default slot, for instance a private class-based attack fallback;
 // - talk: its own copy of a talk script many creatures share, as ~INITDLG>BGSEKARL~ (the script in its
 //   slots, and the copy's name): the copy's talk on sight waits while the engine prepares the creature
 //   (bgse/lib/hook.tpa: bgse_talk_bcs), as SCS's talk-on-sight scripts do, and the creature's slot names the
@@ -40,6 +41,7 @@ DEFINE_ACTION_FUNCTION bgse_encounter
           con = 0
           cha = 0
   STR_VAR cre = ~~
+          default = ~~
           remove_items = ~~
           remove_spells = ~~
           book = ~~
@@ -69,16 +71,155 @@ BEGIN
         LPF bgse_encounter_slots STR_VAR cre = EVAL ~%cre%~ slots = EVAL ~%slots%~ RET bgse_slotted END
         LPF bgse_encounter_carries STR_VAR cre = EVAL ~%cre%~ carries = EVAL ~%carries%~ RET bgse_given END
         SET bgse_carried = bgse_given
+        SET bgse_default = (STRING_LENGTH ~%default%~ > 0)
+        PATCH_IF bgse_default BEGIN
+          WRITE_ASCIIE 0x268 ~%default%~ #8
+        END
         LPF bgse_encounter_talk STR_VAR cre = EVAL ~%cre%~ talk = EVAL ~%talk%~ RET bgse_talked END
         LPF bgse_encounter_cutscene STR_VAR cre = EVAL ~%cre%~ cutscene = EVAL ~%cutscene%~ prepare = EVAL ~%prepare%~
           RET bgse_prepared END
-        SET bgse_changed = (bgse_vital + bgse_unslotted + bgse_forgotten + bgse_scored + bgse_booked + bgse_innated + bgse_slotted + bgse_carried + bgse_talked + bgse_prepared > 0) ? 1 : 0
+        SET bgse_changed = (bgse_default + bgse_vital + bgse_unslotted + bgse_forgotten + bgse_scored + bgse_booked + bgse_innated + bgse_slotted + bgse_carried + bgse_talked + bgse_prepared > 0) ? 1 : 0
       END ELSE BEGIN
         PATCH_PRINT ~BGSE encounter: %cre%.cre is no CRE V1.0 file, left as it is~
       END
     BUT_ONLY_IF_IT_CHANGES
   END ELSE BEGIN
     PRINT ~BGSE encounter: %cre%.cre is not in this game, left out~
+  END
+END
+
+// Only standalone BG1 owns the AR addresses. EET keeps its BG2 neighbours in that namespace.
+DEFINE_ACTION_FUNCTION bgse_require_party_entrances
+BEGIN
+  OUTER_SPRINT prefix ~BG~
+  ACTION_IF GAME_IS ~bgee~ BEGIN
+    OUTER_SPRINT prefix ~AR~
+  END
+  ACTION_DEFINE_ASSOCIATIVE_ARRAY bgse_routes BEGIN
+    ~5404~ => ~5405~
+    ~1900~ => ~1901~
+    ~2100~ => ~2101~
+    ~1802~ => ~1803~
+    ~0614~ => ~0615~
+    ~0621~ => ~0615~
+    ~1008~ => ~1009 1010~
+    ~1010~ => ~1009~
+    ~1009~ => ~1010~
+    ~1503~ => ~1504~
+    ~0514~ => ~0506 0516~
+    ~1003~ => ~1002~
+    ~0123~ => ~0125~
+    ~0200~ => ~0108~
+    ~0109~ => ~0108~
+    ~0111~ => ~0108~
+    ~0108~ => ~0109 0111~
+  END
+  ACTION_PHP_EACH bgse_routes AS origin => destinations BEGIN
+    OUTER_SPRINT area ~%prefix%%origin%.are~
+    ACTION_IF FILE_EXISTS_IN_GAME ~%area%~ BEGIN
+      COPY_EXISTING ~%area%~ ~override~
+        READ_SHORT 0x5a count ELSE 0
+        READ_LONG 0x5c regions ELSE 0
+        PATCH_IF (regions >= 0x60 AND regions + count * 0xc4 <= BUFFER_LENGTH) BEGIN
+          FOR (i = 0; i < count; ++i) BEGIN
+            SET region = regions + i * 0xc4
+            READ_SHORT (region + 0x20) kind
+            PATCH_IF (kind = 2) BEGIN
+              READ_ASCII (region + 0x38) dest (8) NULL
+              TO_UPPER dest
+              PATCH_IF (STRING_LENGTH ~%dest%~ = 6) AND (~%dest%~ STRING_MATCHES_REGEXP ~%prefix%[0-9]+~ = 0) BEGIN
+                READ_ASCII (region + 0x3a) number (4)
+                PATCH_IF (INDEX (EXACT_MATCH ~ %number% ~ ~ %destinations% ~) >= 0) BEGIN
+                  READ_LONG (region + 0x60) flags
+                  WRITE_LONG (region + 0x60) (flags BOR 4)
+                END
+              END
+            END
+          END
+        END ELSE BEGIN
+          PATCH_PRINT ~BGSE entrance: cannot read regions in %area%~
+        END
+      BUT_ONLY
+    END ELSE BEGIN
+      PRINT ~BGSE entrance: %area% is not in this game~
+    END
+  END
+END
+
+// The physical hit keeps its other effects. Magic owns the entire item if its callback is present.
+DEFINE_ACTION_FUNCTION bgse_patch_dispel_arrow
+BEGIN
+  ACTION_IF FILE_EXISTS_IN_GAME ~arow07.itm~ BEGIN
+    COPY_EXISTING ~arow07.itm~ ~override~
+      READ_LONG 0x64 headers ELSE 0
+      READ_SHORT 0x68 count ELSE 0
+      READ_LONG 0x6a effects ELSE 0
+      SET valid = (headers >= 0x72 AND headers + count * 0x38 <= BUFFER_LENGTH AND effects >= 0x72)
+      SET magic = 0
+      // Check all references before changing any header, including a callback on a later ability.
+      FOR (h = 0; valid AND h <= count; ++h) BEGIN
+        PATCH_IF (h = count) BEGIN
+          READ_SHORT 0x6e first
+          READ_SHORT 0x70 size
+        END ELSE BEGIN
+          SET ab = headers + h * 0x38
+          READ_SHORT (ab + 0x1e) size
+          READ_SHORT (ab + 0x20) first
+        END
+        SET valid = (effects + (first + size) * 0x30 <= BUFFER_LENGTH)
+        FOR (j = first; valid AND j < first + size; ++j) BEGIN
+          SET fx = effects + j * 0x30
+          READ_SHORT fx op
+          READ_ASCII (fx + 0x14) callback (8) NULL
+          PATCH_IF (op = 402 AND ~%callback%~ STRING_EQUAL_CASE ~CBMAROW~) BEGIN
+            SET magic = 1
+          END
+        END
+      END
+      PATCH_IF NOT valid BEGIN
+        PATCH_PRINT ~BGSE arrow: cannot read AROW07.ITM effects~
+      END ELSE PATCH_IF NOT magic BEGIN
+        FOR (h = 0; h < count; ++h) BEGIN
+          SET ab = headers + h * 0x38
+          PATCH_IF (BYTE_AT ab = 2) BEGIN
+            READ_SHORT (ab + 0x1e) size
+            READ_SHORT (ab + 0x20) first
+            SET written = 0
+            SET invoked = 0
+            FOR (j = 0; j < size; ++j) BEGIN
+              SET fx = effects + (first + j) * 0x30
+              READ_SHORT fx op
+              PATCH_IF (op = 58 AND invoked = 0) BEGIN
+                // Clear the old parameters, saving throw, probabilities and special fields.
+                FOR (k = 0; k < 0x30; k += 4) BEGIN
+                  WRITE_LONG (fx + k) 0
+                END
+                WRITE_SHORT fx 402
+                WRITE_BYTE (fx + 2) 2
+                WRITE_BYTE (fx + 0x0c) 1
+                WRITE_BYTE (fx + 0x0d) 2
+                WRITE_BYTE (fx + 0x12) 100
+                WRITE_ASCII (fx + 0x14) ~BGSEARW~ #8
+                SET invoked = 1
+                SET written += 1
+              END ELSE PATCH_IF (op != 58) BEGIN
+                // Compact duplicate dispels within this ability, leaving other indices intact.
+                PATCH_IF (written < j) BEGIN
+                  FOR (k = 0; k < 0x30; k += 4) BEGIN
+                    READ_LONG (fx + k) field
+                    WRITE_LONG (effects + (first + written) * 0x30 + k) field
+                  END
+                END
+                SET written += 1
+              END
+            END
+            WRITE_SHORT (ab + 0x1e) written
+          END
+        END
+      END
+    BUT_ONLY
+  END ELSE BEGIN
+    PRINT ~BGSE arrow: AROW07.ITM is not in this game~
   END
 END
 
@@ -1119,8 +1260,7 @@ BEGIN
 END
 
 // The items of bgse_encounter: each it does not carry in any inventory slot yet (an unreferenced record in
-// the item table does not count), in a free pack slot, or in the last pack slot when full. bgse_given counts
-// them.
+// the item table does not count), in a free pack slot or the last pack slot outside the requested set.
 DEFINE_PATCH_FUNCTION bgse_encounter_carries
   STR_VAR cre = ~~
           carries = ~~
@@ -1142,6 +1282,7 @@ BEGIN
     SET pos = to + 1
     TO_UPPER item
     SET carried = 0
+      SET last = 0 - 1
     READ_LONG 0x2b8 slots
     READ_LONG 0x2bc item_at
     READ_LONG 0x2c0 item_count
@@ -1153,6 +1294,9 @@ BEGIN
           PATCH_IF (~%name%~ STRING_EQUAL_CASE ~%item%~) BEGIN
             SET carried = 1
           END
+            PATCH_IF (s >= 21 AND s <= 36) AND (INDEX (CASE_INSENSITIVE EXACT_MATCH ~|%name%|~ ~|%items%~) < 0) BEGIN
+              SET last = idx
+            END
         END
       END
     END
@@ -1176,24 +1320,19 @@ BEGIN
     PATCH_IF (carried = 0) AND (exists = 0) BEGIN
       PATCH_PRINT ~BGSE encounter: %cre%.cre does not get %item%: this game lacks it~
     END ELSE PATCH_IF (carried = 0) AND (free = 0) BEGIN
-      // ADD_CRE_ITEM warns even when it is told to use INV16 on a full pack. Replace that slot's item
-      // record directly, so the pack stays full and the decided item is where it belongs.
-      SET last = 0 - 1
-      PATCH_IF (slots + 2 * 36 + 2 <= BUFFER_LENGTH) BEGIN
-        READ_SHORT (slots + 2 * 36) last
-      END
+        // A second potion must not displace the first when the pack is full.
       PATCH_IF (last >= 0) AND (last < item_count) AND (item_at + 20 * last + 20 <= BUFFER_LENGTH) BEGIN
         WRITE_ASCIIE (item_at + 20 * last) ~%item%~ #8
-        WRITE_SHORT (item_at + 20 * last + 10) 0
+          WRITE_SHORT (item_at + 20 * last + 10) 1
         WRITE_SHORT (item_at + 20 * last + 12) 0
         WRITE_SHORT (item_at + 20 * last + 14) 0
         WRITE_LONG (item_at + 20 * last + 16) 0
         SET bgse_given += 1
       END ELSE BEGIN
-        PATCH_PRINT ~BGSE encounter: %cre%.cre does not get %item%: its last pack slot is damaged~
+          PATCH_PRINT ~BGSE encounter: %cre%.cre has no usable pack slot for %item%~
       END
     END ELSE PATCH_IF (carried = 0) BEGIN
-      ADD_CRE_ITEM ~%item%~ #0 #0 #0 ~NONE~ ~INV1 INV2 INV3 INV4 INV5 INV6 INV7 INV8 INV9 INV10 INV11 INV12 INV13 INV14 INV15 INV16~
+        ADD_CRE_ITEM ~%item%~ #1 #0 #0 ~NONE~ ~INV1 INV2 INV3 INV4 INV5 INV6 INV7 INV8 INV9 INV10 INV11 INV12 INV13 INV14 INV15 INV16~
       SET bgse_given += 1
     END
   END

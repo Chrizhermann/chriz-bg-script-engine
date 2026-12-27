@@ -218,6 +218,7 @@ local spells=require('combat-intent.spells')
 local targeting=require('combat-intent.targeting')
 local defence=require('combat-intent.defence')
 local weapons=require('combat-intent.weapons')
+local dispelArrow=require('adapters.eeex.dispel_arrow')
 local threat=require('combat-intent.threat')
 local choice=require('combat-intent.choice')
 local summons=require('combat-intent.summons')
@@ -617,6 +618,114 @@ function M.orderBook(t)
     return book
 end
 
+local function dispelling(arm)
+    return arm and arm.ammo=='AROW07'
+end
+
+function M.hasDispelArrow(caster)
+    if dispelling(caster.weapon) then return true end
+    for _,arm in ipairs(caster.arsenal or {}) do if dispelling(arm) then return true end end
+    return false
+end
+
+-- Active effects are authoritative when available. A plain snapshot can also describe
+-- the visible protection directly (STATE.IDS: blur 0x20000000, images 0x40000000).
+function M.arrowValue(caster,e,arm,profile)
+    if not dispelling(arm) or not arm.ranged or not weapons.reachable(caster,e,profile,arm)
+        or weapons.immuneTo(e,arm) or weapons.missileBlocked(e,arm) or e.dispelScreen then return 0 end
+    for _,p in ipairs(e.protections) do if dispelArrow.screen(p) then return 0 end end
+    local rank=e.arrowRank
+    if rank==nil then
+        local _,priority,blocked=dispelArrow.outermost(e.wards or {})
+        if blocked then return 0 end
+        rank=priority
+        if (e.skins or 0)>0 or (e.stoneskins or 0)>0 then rank=math.min(rank or 2,2)
+        elseif (e.mirror or 0)>0 or targeting.has(e.state,0x40000000) then rank=math.min(rank or 7,7)
+        elseif targeting.has(e.state,0x20000000) then rank=math.min(rank or 8,8)
+        elseif targeting.has(e.state,UNSEEN) then rank=math.min(rank or 9,9)
+        elseif targeting.has(e.state,targeting.STATE.hasted) then rank=math.min(rank or 10,10) end
+    end
+    if not rank then return 0 end
+    -- One layer per hit, priced as a share of the target, like weaponOptions.
+    local value=rank<=4 and 0.45 or rank<=9 and 0.32 or rank<=11 and 0.22 or 0.12
+    return value*threat.hitChance(arm.thac0,e.ac)
+end
+
+local function shallow(t)
+    local copy={}
+    for k,v in pairs(t) do copy[k]=v end
+    return copy
+end
+
+-- Score normal weapons first. Removing the selected arrow from the hand makes every
+-- alternative a real switch, including the best remaining stack on the very same bow.
+function M.quiverDecision(input)
+    local caster=input.frame.self
+    if not M.hasDispelArrow(caster) then return choice.decide(input) end
+    local plain=shallow(input)
+    plain.frame=shallow(input.frame)
+    local hand=shallow(caster)
+    plain.frame.self=hand
+    if dispelling(hand.weapon) then hand.weapon=nil end
+    hand.arsenal={}
+    for _,arm in ipairs(caster.arsenal or {}) do
+        if not dispelling(arm) then hand.arsenal[#hand.arsenal+1]=arm end
+    end
+    local d,why,options,rejected=choice.decide(plain)
+    if not input.mind.weapons or not d or d.melee or
+        (d.kind~='weapon' and not (d.kind=='wait' and why=='no-option')) then
+        return d,why,options,rejected
+    end
+
+    -- Reuse the real damage, hit, switch, focus and interruption scores. Keep each
+    -- option's hits and expected damage attached to the enemy it was computed for.
+    local arms=choice.arsenal(caster)
+    local enemies,possible={},false
+    for _,e in ipairs(input.frame.enemies) do
+        enemies[e.id]=e
+        if e.arrowRank~=false then possible=true end
+    end
+    if not possible then return d,why,options,rejected end
+    local best,summon
+    local ordered=input.ordered or orders.of(input)
+    for _,shot in ipairs(choice.weaponOptions(input)) do
+        local arm,e=arms[shot.arm],enemies[shot.target]
+        if dispelling(arm) and (not ordered or not ordered.always or ordered.ids[e.id]) then
+            local extra=M.arrowValue(caster,e,arm,input.mind)
+            if extra>0 then
+                shot.score,shot.worth=shot.score+extra,shot.worth+extra
+                shot.ammo,shot.slot,shot.abilityNum='AROW07',arm.quiver or arm.slot,0
+                shot.arrow=arm
+                if targeting.summoned(e) or e.summoned or e.summon then
+                    if not summon or shot.score>summon.score then summon=shot end
+                elseif not best or shot.score>best.score then best=shot end
+            end
+        end
+    end
+    best=best or summon
+    if best and best.score>(d.score or 0) then
+        best.ordered=orders.on(input,best) or nil
+        table.insert(options,1,best)
+        return best,'weapon',options,rejected
+    end
+    return d,why,options,rejected
+end
+
+-- arsenal.hand and the first compatible stack on a stowed bow report the launcher
+-- slot. Resolve the actual stack so a previous selection cannot change the shot.
+local function arrowSlot(sprite,arm)
+    local equipment=sprite.m_equipment
+    local function matches(slot)
+        local it=equipment.m_items:get(slot)
+        return it and text(it.cResRef:get())=='AROW07'
+    end
+    if arm.slot and arm.slot>=11 and arm.slot<=14 then
+        if matches(arm.slot) then return arm.slot end
+        return nil
+    end
+    for _,slot in ipairs(sense.quiver) do if matches(slot) then return slot end end
+end
+
 function M.new(g,options)
     options=options or {}
     local reader=options.reader or resources.new(g)
@@ -981,7 +1090,7 @@ function M.new(g,options)
         if a.ammo then strike=item(a.ammo)[1] else strike=item(a.item)[a.ability] end
         return {item=a.item,damage=a.damage,damageType=a.damageType,apr=a.apr or weapons.baseApr,thac0=a.thac0,
             ranged=a.ranged==true,range=a.range,swing=a.swing,flags=a.flags,enchantment=a.enchantment,strike=strike,fist=a.fist,
-            slot=a.slot,abilityNum=a.abilityNum,ammo=a.ammo,projectile=a.projectile,backstab=a.backstab,itemType=a.itemType,
+            slot=a.slot,abilityNum=a.abilityNum,ammo=a.ammo,quiver=a.quiver,projectile=a.projectile,backstab=a.backstab,itemType=a.itemType,
             body=a.body,
             str=a.str,strExtra=a.strExtra,strengthHit=a.strengthHit,strengthDamage=a.strengthDamage}
     end
@@ -2045,6 +2154,23 @@ function M.new(g,options)
             local list={}
             for _,a in ipairs(others) do list[#list+1]=arms(a) end
             frame.self.arsenal=list
+            if M.hasDispelArrow(frame.self) then
+                for _,arm in ipairs(choice.arsenal(frame.self)) do
+                    if dispelling(arm) then arm.quiver=arrowSlot(sprite,arm) end
+                end
+                for _,e in ipairs(frame.enemies) do
+                    local target=get(e.id)
+                    local ok,reason,rank=pcall(dispelArrow.inspect,g,target,tick,single)
+                    e.arrowRank=ok and rank or false
+                    if not ok then
+                        counts.wardFailures=counts.wardFailures+1
+                        if not wardError then
+                            wardError=tostring(reason):sub(1,200)
+                            record({kind='error',where='arrow',error=wardError})
+                        end
+                    end
+                end
+            end
             if missing and not tableError then
                 tableError=tostring(missing):sub(1,200)
                 record({kind='error',where='tables',error=tableError})
@@ -2829,6 +2955,19 @@ function M.new(g,options)
             w2.lastFocus[area]=nil
         end
     end
+    -- A different archer can remove the last layer while this bow is being readied.
+    -- Check again before queueing and before holding a multi-attack round.
+    function w2.arrowReady(sprite,target,seen,arm,tick)
+        if not arm.quiver or arrowSlot(sprite,arm)~=arm.quiver then return false end
+        local ok,_,rank=pcall(dispelArrow.inspect,g,target,tick,single)
+        if not ok or not rank then return false end
+        seen.arrowRank=rank
+        sense.details(g,target,seen)
+        local caster={x=sprite.m_pos.x,y=sprite.m_pos.y,
+            seeInvisible=g.EEex_Sprite_GetStat(sprite,sense.stats.seeInvisible)>0 or
+                g.EEex_Sprite_GetStat(sprite,sense.stats.trueSight)>0}
+        return M.arrowValue(caster,seen,arm)>0
+    end
     function w2.emit(sprite,id,family,tick,d,why,options,rejected,input,seen,rows)
         local frame,fight=input.frame,input.fight
         local top={}
@@ -2876,7 +3015,7 @@ function M.new(g,options)
             alacrity=frame.self.alacrity or nil,release=d.release,use=d.use,creatures=d.creatures,count=d.count,
             rest=d.rest,slots=input.slots,finish=d.finish,aura=frame.self.aura~=0 and frame.self.aura or nil,
             inZones=zoneView(input,d),lasting=d.lasting,wit=input.mind.wit,walk=d.walk,interrupt=d.interrupt,
-            ordered=d.ordered,slot=d.slot,backstab=d.backstab,opening=d.opening,ready=d.ready,
+            ordered=d.ordered,slot=d.slot,ammo=d.ammo,backstab=d.backstab,opening=d.opening,ready=d.ready,
             calm=d.ready and d.calm or nil,fight=fight and {#fight.allies+1,#fight.enemies} or nil,
             insight=d.insight,at=d.at,openerStep=d.openerStep,crisisPlanB=d.crisisPlanB})
         if director then
@@ -2926,6 +3065,7 @@ function M.new(g,options)
             swing=d.kind=='weapon' and d.swing or nil,
             innate=d.kind=='teleport' and d.innate or nil,
             slot=d.kind=='weapon' and d.slot or nil,abilityNum=d.kind=='weapon' and d.abilityNum or nil,
+            ammo=d.ammo,arrow=d.arrow,
             backstab=d.kind=='weapon' and d.backstab or nil,at=d.kind=='removal' and d.at or nil,
             lands=d.kind=='removal' and d.lands or nil,openerStep=d.openerStep}
     end
@@ -3034,7 +3174,7 @@ function M.new(g,options)
                         input.pained=pain(sprite,frame,input.zones or {},input.mind,tick)
                         stopView(input,id)
                         input.slots=choice.slotShare(input)
-                        local d,why,options,rejected=choice.decide(input)
+                        local d,why,options,rejected=M.quiverDecision(input)
                         if d and type(d.interrupt)=='number' and d.interrupt>0 and
                             d.kind~='wait' and d.kind~='position' and d.kind~='kite' and
                             (d.kind~='weapon' or d.target~=activeTargetId) then
@@ -3217,6 +3357,7 @@ function M.new(g,options)
             local going=alive and tick-s.tick<M.strikeTicks and
                 (M.ATTACKS[sprite.m_curAction.m_actionID] or tick-s.tick<M.roundTicks)
             if s.weapon then
+                if going and s.arrow and not w2.arrowReady(sprite,target,seen,s.arrow,tick) then going=false end
                 -- A melee target that ran off, or that the creature cannot get to, ends the attack as
                 -- well (M.outrun, M.stuck); one it cannot get to it leaves alone for a while.
                 local at={x=sprite.m_pos.x,y=sprite.m_pos.y}
@@ -3343,14 +3484,14 @@ function M.new(g,options)
         stopView(input,id)
         -- The share of a spell slot's cost that counts now, kept for the log.
         input.slots=choice.slotShare(input)
-        local d,why,options,rejected=choice.decide(input)
+        local d,why,options,rejected=M.quiverDecision(input)
         -- A step away, a walk behind an enemy or a walk into position with no open spot near its own
         -- is blocked (walker:blocks), and the engine decides again without it. Each such move was a
         -- tactic, so the creature saw tactics in this decision (input.tactical).
         for _=1,3 do
             if not walker:blocks(sprite,d,tick) then break end
             input.blocked,input.tactical=walker:blocked(id,tick),true
-            d,why,options,rejected=choice.decide(input)
+            d,why,options,rejected=M.quiverDecision(input)
         end
         if unseen and not (d and (M.CARE[d.kind] or d.ready)) then return seek(sprite,frame,id,tick,family,rows,carried,input.mind) end
         lastDetail=rejected
@@ -3439,6 +3580,7 @@ function M.new(g,options)
             if not targeting.alive(seen) or ((seen.sanctuary or 0)>0 and not M.FRIENDLY[decision.kind]) then return 'skipped' end
             if targeting.has(seen.state,UNSEEN) and not (g.EEex_Sprite_GetStat(object,sense.stats.seeInvisible)>0 or
                 g.EEex_Sprite_GetStat(object,sense.stats.trueSight)>0) then return 'skipped' end
+            if decision.arrow and not w2.arrowReady(object,target,seen,decision.arrow,tick) then return 'skipped' end
             name(object,decision.target)
             hp=seen.hp
             apart=targeting.distance({x=object.m_pos.x,y=object.m_pos.y},seen)
@@ -3458,7 +3600,7 @@ function M.new(g,options)
             record({kind='swing',tick=tick,member=object.m_id,item=decision.spell,target=decision.target})
         elseif decision.kind=='weapon' then
             strikes[object.m_id]={caster=object.m_id,item=decision.spell,weapon=true,target=decision.target,hp=hp,tick=tick,
-                known=known,backstab=decision.backstab,melee=decision.melee,walk=decision.walk,apart=apart,reach=reach,
+                known=known,backstab=decision.backstab,melee=decision.melee,walk=decision.walk,apart=apart,reach=reach,arrow=decision.arrow,
                 spot={x=object.m_pos.x,y=object.m_pos.y},still=tick}
             counts.attacks=counts.attacks+1
             if decision.slot then counts.switches=counts.switches+1 end
