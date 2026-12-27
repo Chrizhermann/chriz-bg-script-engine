@@ -6410,6 +6410,10 @@ factories["combat-intent.orders"]=function(require)
 --
 -- ruthless=true allows area offensive, debuff and removal spells even when allies stand in the blast
 -- area; foes charmed by the caster's side and the caster itself are still protected.
+-- allySpells adds creature-targeted buffs the caster may share. caution sets its risk weighting.
+-- scrolls allows offensive scrolls from scrollsFrom (default Hard). sequencerFrom gates the
+-- Spell Sequencer tier alone. stacks gives each named item one count per difficulty at encounter
+-- start, from Easiest to Insane. Each name addresses the first such stack in engine slot order.
 --
 -- leave=true lets the creature leave the fight for good as its SCS script has it (its vanishing exit
 -- when badly hurt, bgse/lib/hook.tpa); by default the engine keeps it in the fight (Christopher,
@@ -6469,7 +6473,20 @@ local function level(v) return number(v) and v>=1 and v<=5 and v==math.floor(v) 
 local CONDITIONS={seen=true,hp75=true,hp50=true,emergency=true,['ward-broken']=true}
 local function validSpellList(v,minN,maxN)
     if type(v)~='table' or #v<minN or #v>maxN then return false end
-    for i,s in pairs(v) do if type(i)~='number' or not resref(s) then return false end end
+    for i=1,#v do if not resref(v[i]) then return false end end
+    for i in pairs(v) do if not number(i) or i%1~=0 or i<1 or i>#v then return false end end
+    return true
+end
+local function validStacks(v)
+    if type(v)~='table' or next(v)==nil then return false end
+    for item,counts in pairs(v) do
+        if not resref(item) or type(counts)~='table' then return false end
+        for i in pairs(counts) do if not level(i) then return false end end
+        for i=1,5 do
+            local n=counts[i]
+            if not number(n) or n%1~=0 or n<0 or n>65535 then return false end
+        end
+    end
     return true
 end
 local function validContingency(v)
@@ -6526,8 +6543,14 @@ function M.check(o)
         elseif k=='always' then
             if type(v)~='boolean' then return false,'always' end
         elseif k=='guard' or k=='hide' or k=='prep' or k=='doors' or k=='leave' or k=='ruthless' or
-            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' then
+            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' or k=='scrolls' then
             if type(v)~='boolean' then return false,k end
+        elseif k=='allySpells' then
+            if not validSpellList(v,1,math.huge) then return false,k end
+        elseif k=='caution' then
+            if not number(v) or v<0.1 or v>5 then return false,k end
+        elseif k=='stacks' then
+            if not validStacks(v) then return false,k end
         elseif k=='reflex' then
             if v~='none' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
         elseif k=='await' then
@@ -6552,7 +6575,8 @@ function M.check(o)
         elseif k=='opener' then
             if type(v)~='table' or #v==0 then return false,k end
             for i,s in pairs(v) do if type(i)~='number' or not step(s) then return false,k end end
-        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' then
+        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' or
+            k=='scrollsFrom' or k=='sequencerFrom' then
             if not level(v) then return false,k end
         elseif k=='wit' then
             if v~='dull' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
@@ -6797,6 +6821,35 @@ M.ORDERS={
         prebuff={{cast='SPWI305',spend='SPWI305'}},prebuffFrom=3},
     DIYAB={talkPrep={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},talkFrom=3,
         prebuff={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},prebuffFrom=3},
+    -- Candlekeep on the return journey. The ordinary Ogre Mages elsewhere keep their own orders.
+    BGSEONI1={leader=true,target='protagonist',bonus=M.LIGHT,
+        prebuff={{cast='SPWI305',spend='SPWI305'},{cast='SPWI212',spend='SPWI212'}},prebuffFrom=3,
+        opener={{'SPWI312','SPWI211'}},openerFrom=4},
+    BGSEONI4={deputy=true,opener={{'SPWI312','SPWI224','SPWI327','SPWI308'}},openerFrom=4},
+    BGSEONI5={hide=true,target='protagonist',bonus=M.LIGHT},
+    -- Only the three combat forms after Replace Self.
+    BGSEDPE1={leader=true,opener={{'SPWI305','SPWI401','SPWI312'}},openerFrom=4},
+    BGSEDPG1={deputy=true,opener={{'SPWI303','SPWI308'}},openerFrom=4},
+    BGSEDPT1={opener={{'SPPR503','SPPR211','SPPR208'}},openerFrom=4},
+    -- Escape caves. Prat spends a real combat round hasting the archers.
+    PRAT={leader=true,prepSkip={'SPWI305'},opener={'SPWI305',{'SPWI401','SPWI224'}},openerFrom=4,
+        scrolls=true,scrollsFrom=4},
+    SAKUL={deputy=true,opener={{'SPWI312','SPWI431'}},openerFrom=4,scrolls=true,scrollsFrom=4},
+    TAM={stacks={AROW07={0,0,0,1,2}}},
+    -- Cythandria can cast through her own stone golems.
+    CYTHAN={ruthless=true,caution=1.8,sequencers={minor={'SPWI215','SPWI215'}},
+        talkPrep={{cast='SPWI408',spend='SPWI408'},{cast='SPWI114',spend='SPWI114'},
+            {cast='SPWI212',spend='SPWI212'},{cast='SPWI311',spend='SPWI311'},
+            {cast='SPWI406',spend='SPWI406'}},talkFrom=4,
+        opener={{'SPWI421','SPWI504','SPWI423','SPWI213'}},openerFrom=4},
+    -- Undercellar. Hunt together without calling the bystanders into the fight.
+    SLYTHE={wit='clever',guard=false,call='silent',hide=true,talkPrep={'buff-potion'},talkFrom=4,
+        opener={{'POTN34','C0AS#P1','SPCL423'},{'C0AS#P1','SPCL423'}},openerFrom=4},
+    KRYSTI={wit='clever',guard=false,call='silent',allySpells={'SPWI613'},
+        contingency={spell='SPWI611',condition='emergency'},
+        sequencers={minor={'SPWI215','SPWI224'},sequencer={'SPWI312','SPWI224','SPWI412'}},sequencerFrom=4,
+        opener={{'SPWI613','SPWI609'}},openerFrom=3},
+    BGSESTLK={guard=false,call='silent'},
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
@@ -6813,6 +6866,10 @@ M.ARENA_LOCKS={
     AR1803={'Door1802','Door1801'},
     BG0615={'Door0614','Door0621'},
     AR0615={'Door0614','Door0621'},
+    BG2626={'Door2605a','Door2606a','Door2602a','Door2616a','Door2607a','Door2608a'},
+    AR2626={'Door2605a','Door2606a','Door2602a','Door2616a','Door2607a','Door2608a'},
+    BG0112={'DOOR0225','Door0114','Door0226','Door0224'},
+    AR0112={'DOOR0225','Door0114','Door0226','Door0224'},
     BG1009={'DOOR1008','DOOR1010'},
     BG1010={'DOOR1008','DOOR1009'},
     BG1504={'DOOR1503'},
@@ -14224,6 +14281,7 @@ local function hasExistingTier(existingInnates,tier)
 end
 
 local function buildTierSequencer(tier,spec,casterLevel,difficulty,entries,byResref,orders,existingInnates,lookup,cfg)
+    if tier=='sequencer' and type(orders)=='table' and difficulty<(orders.sequencerFrom or 1) then return nil end
     if type(orders)=='table' and orders.sequencers==false then return nil end
     local explicit=type(orders)=='table' and type(orders.sequencers)=='table' and orders.sequencers[tier] or nil
     if explicit==false then return nil end
@@ -19850,6 +19908,47 @@ local function shallow(t)
     return copy
 end
 
+-- A decision owns its item rows (book builds them afresh), but minds, their ally sets and
+-- classified abilities are cached. Only expose a scroll's casting ability to the attack scorer.
+function M.encounterInput(input)
+    local own=input.orders
+    if not own then return end
+    if own.allySpells or own.caution then
+        local m=shallow(input.mind)
+        if own.allySpells then
+            m.allySpells=shallow(m.allySpells or {})
+            for _,res in ipairs(own.allySpells) do m.allySpells[res:upper()]=true end
+        end
+        m.caution=own.caution or m.caution
+        input.mind=m
+    end
+    -- Some Haste variants clear conflicting effects on allies. Score the ordered ally-area
+    -- buff as a defence, without changing the cached spell or how the engine delivers it.
+    if input.opener then
+        local step=input.opener.steps[input.opener.next]
+        for _,res in ipairs(type(step)=='table' and step or {step}) do
+            for _,row in ipairs(input.spells) do
+                local s=row.spell
+                local r=s and s.roles
+                if row.resref==res and r and s.area and s.area.filter=='allies' and r.buff and
+                    r.removal and r.removal.secondaries then
+                    row.spell=shallow(s)
+                    row.spell.roles=shallow(r)
+                    row.spell.roles.removal=nil
+                end
+            end
+        end
+    end
+    if own.scrolls and (input.difficulty or 0)>=(own.scrollsFrom or 4) then
+        for _,it in ipairs(input.items) do
+            local cast=it.abilities[1]
+            if it.itemType==11 and cast and choice.attack(cast.effect) then
+                it.itemType=choice.potionItemType
+            end
+        end
+    end
+end
+
 -- Score normal weapons first. Removing the selected arrow from the hand makes every
 -- alternative a real switch, including the best remaining stack on the very same bow.
 function M.quiverDecision(input)
@@ -20779,6 +20878,7 @@ function M.new(g,options)
     -- them (dispels), and the game's difficulty (1 to 5).
     local function lore(input)
         input.stays,input.dispels,input.difficulty=stays,dispels,difficulty()
+        M.encounterInput(input)
         return input
     end
     -- Forgets the zones of area that are gone (not in present).
@@ -26860,6 +26960,37 @@ local function tacticDefaults(g)
         leaderSpacing=hook.ini(g,'LeaderSpacing',reactiveFallback)~=0,
     }
 end
+-- The BAF calls this on the actual owner at encounter start, before anyone needs to see an
+-- enemy. LOCALS survives saves and area re-entry, so spent arrows never come back. Use the
+-- engine's remove-item operation for zero. A zero-charge CItem would still occupy a slot.
+local function scaleItems(g,sprite)
+    local orders=encounters.ORDERS[sprite.m_resref:get():match('^[^%z]*'):upper()]
+    if not orders or not orders.stacks or g.EEex_Sprite_GetLocalInt(sprite,'BGSE_STACKS')~=0 then return false end
+    local difficulty=g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel
+    if not difficulty or difficulty<1 or difficulty>5 then return false end
+    local slots=sprite.m_equipment.m_items
+    for name,counts in pairs(orders.stacks) do
+        local ref=name:upper()
+        for slot=0,38 do
+            local item=slots:get(slot)
+            if item and (not g.EEex_UDToPtr or g.EEex_UDToPtr(item)~=0) and
+                item.cResRef:get():match('^[^%z]*'):upper()==ref then
+                local amount=counts[difficulty]
+                if amount==0 then
+                    local pack=slot>=18 and slot<=33
+                    g.EEex_GameObject_ApplyEffect(sprite,{effectID=pack and 123 or 112,res=ref,
+                        effectAmount=3,durationType=1,sourceID=sprite.m_id})
+                else
+                    item.m_useCount1=amount
+                end
+                break
+            end
+        end
+    end
+    g.EEex_Sprite_SetLocalInt(sprite,'BGSE_STACKS',1)
+    return true
+end
+
 function M.install(g,options)
     dispelArrow.install(g)
     options=options or {}
@@ -26935,6 +27066,12 @@ function M.install(g,options)
     end
     local root=hook.install(g,options)
     rootRef=root
+    g.BGSE_ScaleItems=function(sprite)
+        if not root.gate:on() then return false end
+        local ok,scaled=pcall(scaleItems,g,sprite)
+        if not ok then (g.print or print)('[BGSE] Could not scale encounter items: '..tostring(scaled)) end
+        return ok and scaled
+    end
     root.ui=uiInstance
     root.arena=arenaInstance
     root.respawn=respawnInstance

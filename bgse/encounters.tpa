@@ -404,3 +404,264 @@ ACTION_IF (FILE_EXISTS_IN_GAME ~dw#swd02.itm~) BEGIN
     RET bgse_changed END
   OUTER_SET bgse_designed += bgse_changed
 END
+
+// 25. Mahrok's bounty hunters. Keep the local speech and journal references from OGRELEAD.
+<<<<<<<< .../bgse-inline/bgsemahr.d
+ALTER_TRANS ~BGSEMAHR~ BEGIN 0 END BEGIN 0 END BEGIN
+  "ACTION" ~SetGlobal("BGSE_MahrokHostile","MYAREA",1)
+            ActionOverride("bgse_oniberz1",Enemy())
+            ActionOverride("bgse_oniberz2",Enemy())
+            ActionOverride("bgse_onimage",Enemy())
+            ActionOverride("bgse_onithief",Enemy())
+            Enemy()~
+END
+>>>>>>>>
+
+DEFINE_ACTION_FUNCTION bgse_oni_ambush
+  RET bgse_oni_count
+BEGIN
+  OUTER_SET bgse_oni_count = 0
+  OUTER_SPRINT yard ~BG2626~
+  ACTION_IF GAME_IS ~bgee~ BEGIN OUTER_SPRINT yard ~AR2626~ END
+  OUTER_SPRINT captain ~ogrema_d~
+  OUTER_SPRINT mage ~ogrema_a~
+  OUTER_SPRINT berserker ~ogreberz~
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~ogrema_d.cre~ BEGIN OUTER_SPRINT captain ~ogrema~ END
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~ogrema_a.cre~ BEGIN OUTER_SPRINT mage ~ogrema~ END
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~ogreberz.cre~ BEGIN OUTER_SPRINT berserker ~ogre~ END
+
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~%yard%.bcs~ BEGIN
+    PRINT ~BGSE encounter: this game lacks %yard%.bcs~
+  END ELSE ACTION_IF NOT FILE_EXISTS_IN_GAME ~ogrelead.dlg~ OR NOT FILE_EXISTS_IN_GAME ~ogrema.cre~
+      OR NOT FILE_EXISTS_IN_GAME ~%berserker%.cre~ BEGIN
+    PRINT ~BGSE encounter: Candlekeep needs OGRELEAD.DLG, OGREMA.CRE and an ogre chassis~
+  END ELSE BEGIN
+    COPY_EXISTING ~ogrelead.dlg~ ~override/bgsemahr.dlg~
+    COMPILE ~.../bgse-inline/bgsemahr.d~
+    COMPILE ~bgse/scripts/bgseoni.baf~
+    OUTER_SPRINT blade ~SW1H43~
+    OUTER_SPRINT wakizashi ~SW1H46~
+    OUTER_SPRINT rage ~C0BER#00~
+    OUTER_SPRINT lance ~SPWI327~
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~sw1h43.itm~ BEGIN OUTER_SPRINT blade ~SW1H04~ END
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~sw1h46.itm~ BEGIN OUTER_SPRINT wakizashi ~SW1H07~ END
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~c0ber#00.spl~ BEGIN OUTER_SPRINT rage ~SPCL321~ END
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~spwi327.spl~ BEGIN OUTER_SPRINT lance ~SPWI308~ END
+
+    ACTION_FOR_EACH oni IN 1 2 3 4 5 BEGIN
+      ACTION_MATCH oni WITH
+        1 BEGIN OUTER_SPRINT donor ~%captain%~ END
+        2 3 BEGIN OUTER_SPRINT donor ~%berserker%~ END
+        4 BEGIN OUTER_SPRINT donor ~%mage%~ END
+        DEFAULT OUTER_SPRINT donor ~ogrema~
+      END
+      COPY_EXISTING ~%donor%.cre~ ~override/bgseoni%oni%.cre~
+        WRITE_ASCII 0x248 ~BGSEONI~ #8
+        WRITE_ASCII 0x250 ~~ #32
+        WRITE_ASCII 0x2cc ~~ #8
+        WRITE_BYTE 0x270 128
+        WRITE_LONG 0x244 0x40000000
+        WRITE_BYTE 0x235 0
+        WRITE_BYTE 0x236 0
+        REMOVE_KNOWN_SPELLS
+        REMOVE_MEMORIZED_SPELLS
+        TEXT_SPRINT book ~~
+        TEXT_SPRINT slots ~~
+        PATCH_IF (oni != 1) BEGIN
+          REMOVE_CRE_ITEMS
+          LPF bgse_encounter_veil END
+        END
+        PATCH_MATCH oni WITH
+          1 BEGIN
+            SAY NAME1 ~Mahrok~
+            SAY NAME2 ~Mahrok~
+            WRITE_ASCII 0x280 ~bgse_mahrok~ #32
+            WRITE_ASCII 0x2cc ~BGSEMAHR~ #8
+            WRITE_BYTE 0x273 7
+            WRITE_BYTE 0x234 5
+            WRITE_BYTE 0x235 7
+            WRITE_SHORT 0x24 62
+            WRITE_SHORT 0x26 62
+            WRITE_BYTE 0x52 11
+            WRITE_BYTE 0x53 2
+            // Sandthief's Ring grants invisibility while worn in EET. He speaks in plain sight.
+            WRITE_LONG 0x20 (THIS BAND (BNOT 0x400010))
+            LPF DELETE_EFFECT INT_VAR match_opcode = 20 silent = 1 END
+            REMOVE_CRE_ITEM ~MAGE01~
+            LPF bgse_encounter_carries STR_VAR cre = ~bgseoni1~ carries = ~DW#OGSCR MAGE01~ END
+            TEXT_SPRINT slots ~WEAPON1:%blade% QUICK1:POTN08:1~
+            PATCH_IF (~%blade%~ STRING_EQUAL ~SW1H43~) BEGIN
+              SET_BG2_PROFICIENCY 94 2
+            END ELSE BEGIN
+              SET_BG2_PROFICIENCY 90 2
+            END
+            TEXT_SPRINT book ~wizard1=SPWI118,SPWI118,SPWI112,SPWI114 wizard2=SPWI211,SPWI212,SPWI212 wizard3=SPWI305,SPWI312~
+          END
+          2 3 BEGIN
+            SAY NAME1 ~Ogre Berserker~
+            SAY NAME2 ~Ogre Berserker~
+            SET n = oni - 1
+            WRITE_ASCIIE 0x280 ~bgse_oniberz%n%~ #32
+            WRITE_BYTE 0x273 2
+            WRITE_LONG 0x244 0x40010000
+            WRITE_BYTE 0x234 4
+            WRITE_SHORT 0x24 56
+            WRITE_SHORT 0x26 56
+            WRITE_BYTE 0x52 11
+            WRITE_BYTE 0x53 2
+            SET_BG2_PROFICIENCY 93 2
+            TEXT_SPRINT slots ~WEAPON1:SW2H01 QUICK1:POTN08:1~
+            LPF bgse_encounter_innates STR_VAR cre = EVAL ~bgseoni%oni%~ innates = EVAL ~%rage%~ END
+          END
+          4 BEGIN
+            SAY NAME1 ~Oni Mage~
+            SAY NAME2 ~Oni Mage~
+            WRITE_ASCII 0x280 ~bgse_onimage~ #32
+            WRITE_BYTE 0x273 1
+            WRITE_BYTE 0x234 6
+            WRITE_SHORT 0x24 45
+            WRITE_SHORT 0x26 45
+            TEXT_SPRINT book ~wizard1=SPWI114,SPWI112,SPWI112 wizard2=SPWI224,SPWI212 wizard3=SPWI312,%lance%~
+          END
+          5 BEGIN
+            SAY NAME1 ~Oni Shadowblade~
+            SAY NAME2 ~Oni Shadowblade~
+            WRITE_ASCII 0x280 ~bgse_onithief~ #32
+            // Mage 7 has three second-level slots. Thief 5 has a native x3 backstab and 140 skill points.
+            WRITE_BYTE 0x273 13
+            WRITE_LONG 0x28 0x2200
+            WRITE_BYTE 0x234 7
+            WRITE_BYTE 0x235 5
+            WRITE_BYTE 0x45 70
+            WRITE_BYTE 0x68 70
+            PATCH_IF (~%wakizashi%~ STRING_EQUAL ~SW1H46~) BEGIN
+              SET_BG2_PROFICIENCY 95 1
+            END ELSE BEGIN
+              SET_BG2_PROFICIENCY 91 1
+            END
+            TEXT_SPRINT slots ~WEAPON1:%wakizashi% LRING:MAGE01 QUICK1:POTN10:1~
+            TEXT_SPRINT book ~wizard1=SPWI114 wizard2=SPWI212,SPWI224,SPWI206~
+          END
+          DEFAULT
+        END
+        LPF bgse_encounter_book STR_VAR cre = EVAL ~bgseoni%oni%~ book = EVAL ~%book%~ END
+        LPF bgse_encounter_slots STR_VAR cre = EVAL ~bgseoni%oni%~ slots = EVAL ~%slots%~ END
+      OUTER_SET bgse_oni_count += 1
+    END
+    EXTEND_TOP ~%yard%.bcs~ ~bgse/scripts/bgse2626.baf~
+  END
+END
+
+// BOSS-04. EET also ships unused AR scripts under some of the BG1 numbers.
+ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
+  OUTER_SPRINT bgse_bg1 ~BG~
+  ACTION_IF GAME_IS ~bgee~ BEGIN OUTER_SPRINT bgse_bg1 ~AR~ END
+  LAF bgse_oni_ambush RET bgse_oni_count END
+  OUTER_SET bgse_new += bgse_oni_count
+  LAF bgse_catacomb_lure RET bgse_forms END
+  OUTER_SET bgse_new += bgse_forms
+
+  // 28. Escape caves. The dispel arrows are ordinary loot until Tam fires them.
+  LAF bgse_encounter STR_VAR cre = ~prat~ remove_items = ~MAGE06~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter STR_VAR cre = ~sakul~ book = ~wizard4=SPWI431,SPWI402,SPWI406~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  // One cast per carried attack scroll. Keep their actual slots and all unrelated loot.
+  ACTION_FOR_EACH bgse_caster IN prat sakul BEGIN
+    ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_caster%.cre~ BEGIN
+      COPY_EXISTING ~%bgse_caster%.cre~ ~override~
+        READ_LONG 0x2bc items_at
+        READ_LONG 0x2c0 item_count
+        FOR (i = 0; i < item_count; ++i) BEGIN
+          SET at = items_at + 20 * i
+          READ_ASCII at scroll (8) NULL
+          TO_UPPER scroll
+          PATCH_MATCH ~%scroll%~ WITH
+            ~SCRL83~ ~SCRL1S~ ~SCRL1I~ ~SCRL1O~ BEGIN WRITE_SHORT (at + 10) 1 END
+            DEFAULT
+          END
+        END
+      BUT_ONLY
+    END
+  END
+  ACTION_IF FILE_EXISTS_IN_GAME ~sakul.cre~ BEGIN
+    // Give a level-seven mage room for all three fourth-level spells.
+    COPY_EXISTING ~sakul.cre~ ~override~
+      LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 2 parameter2 = 8 END
+  END
+  LAF bgse_encounter STR_VAR cre = ~bor~ remove_items = ~HELM01~ slots = ~HELMET:HELM01~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter
+    STR_VAR cre = ~tam~
+            remove_items = ~HELM01 BOW04 AROW11~
+            slots = ~HELMET:HELM01 WEAPON1:BOW04 QUIVER1:AROW07:2 QUIVER2:AROW04:20 QUIVER3:AROW11:30~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_bg1%5506.bcs~ BEGIN
+    ACTION_IF FILE_EXISTS_IN_GAME ~spidph.cre~ BEGIN
+      COMPILE ~bgse/scripts/bgse55ss.baf~
+      COPY_EXISTING ~spidph.cre~ ~override/bgse55sp.cre~
+        WRITE_BYTE 0x270 128
+        WRITE_ASCII 0x280 ~bgse_5506spid~ #32
+        WRITE_ASCII 0x248 ~BGSE55SS~ #8
+        WRITE_ASCII 0x250 ~~ #32
+        WRITE_ASCII 0x2cc ~~ #8
+      OUTER_SET bgse_new += 1
+      OUTER_SET bgse_spider_bark = RESOLVE_STR_REF (~Let's see how ye like the eight-legged locals down here!~)
+      EXTEND_TOP ~%bgse_bg1%5506.bcs~ ~bgse/scripts/bgse5506.baf~ EVALUATE_BUFFER
+    END ELSE BEGIN
+      PRINT ~BGSE encounter: SPIDPH.CRE is unavailable, leaving out the cave spiders~
+    END
+    EXTEND_TOP ~%bgse_bg1%5506.bcs~ ~bgse/scripts/bgse55tm.baf~
+  END ELSE BEGIN
+    PRINT ~BGSE encounter: %bgse_bg1%5506.BCS is unavailable~
+  END
+
+  // 30. Cythandria is an early candidate for the per-run spellbook randomizer.
+  // Her class script still owns the surrender. Only her initial greeting waits for preparation.
+  LAF bgse_encounter INT_VAR hp = 66
+    STR_VAR cre = ~cythan~ talk = ~CYTHANDR>BGSECYTH~
+            remove_spells = ~DW#MS10~ innates = ~DW#MS4~ carries = ~POTN08~
+            book = ~wizard1=SPWI112,SPWI112,SPWI118,SPWI102,SPWI114 wizard2=SPWI215,SPWI215,SPWI213,SPWI212,SPWI212 wizard3=SPWI309,SPWI312,SPWI311,SPWI302,SPWI323 wizard4=SPWI407,SPWI423,SPWI421,SPWI408,SPWI406 wizard5=SPWI504,SPWI513,SPWI505,SPWI503~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~cythan.cre~ BEGIN
+    COPY_EXISTING ~cythan.cre~ ~override~
+      LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 1 parameter2 = 8 END
+  END
+
+  // 31. Undercellar. Keep Slythe's invitation, letter and unrelated kit abilities.
+  OUTER_SPRINT bgse_poison ~C0AS#P1 C0AS#P1~
+  ACTION_IF NOT FILE_EXISTS_IN_GAME ~c0as#p1.spl~ BEGIN
+    OUTER_SPRINT bgse_poison ~SPCL423~
+  END
+  LAF bgse_encounter INT_VAR wis = 14
+    STR_VAR cre = ~slythe~ remove_items = ~MAGE06 POTN34~ slots = ~QUICK1:POTN34:1~
+            innates = EVAL ~%bgse_poison%~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter
+    STR_VAR cre = ~krysti~ remove_spells = ~SPWI521 SPWI622~
+            book = ~wizard1=SPWI112,SPWI112,SPWI112,SPWI121,SPWI118,SPWI114 wizard2=SPWI215,SPWI224,SPWI211,SPWI212,SPWI212,SPWI219 wizard3=SPWI312,SPWI312,SPWI311,SPWI302,SPWI321 wizard4=SPWI412,SPWI402,SPWI406,SPWI419,SPWI408 wizard5=SPWI505,SPWI513,SPWI513,SPWI506,SPWI508 wizard6=SPWI611,SPWI613,SPWI609~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~krysti.cre~ BEGIN
+    // One extra slot at levels 1, 2, 4, 5 and 6 for the level-thirteen book.
+    COPY_EXISTING ~krysti.cre~ ~override~
+      LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 1 parameter2 = 59 END
+  END
+  ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_bg1%0112.bcs~ AND FILE_EXISTS_IN_GAME ~stalke.cre~ BEGIN
+    COMPILE ~bgse/scripts/bgsestls.baf~
+    COPY_EXISTING ~stalke.cre~ ~override/bgsestlk.cre~
+      WRITE_BYTE 0x270 128
+      WRITE_ASCII 0x280 ~bgse_stalker~ #32
+      WRITE_ASCII 0x248 ~BGSESTLS~ #8
+      WRITE_ASCII 0x250 ~~ #32
+      WRITE_ASCII 0x2cc ~~ #8
+      LPF bgse_encounter_veil END
+    OUTER_SET bgse_new += 1
+    EXTEND_TOP ~%bgse_bg1%0112.bcs~ ~bgse/scripts/bgse0112.baf~
+  END ELSE BEGIN
+    PRINT ~BGSE encounter: the Undercellar stalker needs %bgse_bg1%0112.BCS and STALKE.CRE~
+  END
+END

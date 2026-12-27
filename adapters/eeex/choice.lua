@@ -657,6 +657,47 @@ local function shallow(t)
     return copy
 end
 
+-- A decision owns its item rows (book builds them afresh), but minds, their ally sets and
+-- classified abilities are cached. Only expose a scroll's casting ability to the attack scorer.
+function M.encounterInput(input)
+    local own=input.orders
+    if not own then return end
+    if own.allySpells or own.caution then
+        local m=shallow(input.mind)
+        if own.allySpells then
+            m.allySpells=shallow(m.allySpells or {})
+            for _,res in ipairs(own.allySpells) do m.allySpells[res:upper()]=true end
+        end
+        m.caution=own.caution or m.caution
+        input.mind=m
+    end
+    -- Some Haste variants clear conflicting effects on allies. Score the ordered ally-area
+    -- buff as a defence, without changing the cached spell or how the engine delivers it.
+    if input.opener then
+        local step=input.opener.steps[input.opener.next]
+        for _,res in ipairs(type(step)=='table' and step or {step}) do
+            for _,row in ipairs(input.spells) do
+                local s=row.spell
+                local r=s and s.roles
+                if row.resref==res and r and s.area and s.area.filter=='allies' and r.buff and
+                    r.removal and r.removal.secondaries then
+                    row.spell=shallow(s)
+                    row.spell.roles=shallow(r)
+                    row.spell.roles.removal=nil
+                end
+            end
+        end
+    end
+    if own.scrolls and (input.difficulty or 0)>=(own.scrollsFrom or 4) then
+        for _,it in ipairs(input.items) do
+            local cast=it.abilities[1]
+            if it.itemType==11 and cast and choice.attack(cast.effect) then
+                it.itemType=choice.potionItemType
+            end
+        end
+    end
+end
+
 -- Score normal weapons first. Removing the selected arrow from the hand makes every
 -- alternative a real switch, including the best remaining stack on the very same bow.
 function M.quiverDecision(input)
@@ -1586,6 +1627,7 @@ function M.new(g,options)
     -- them (dispels), and the game's difficulty (1 to 5).
     local function lore(input)
         input.stays,input.dispels,input.difficulty=stays,dispels,difficulty()
+        M.encounterInput(input)
         return input
     end
     -- Forgets the zones of area that are gone (not in present).

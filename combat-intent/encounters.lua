@@ -95,6 +95,35 @@ M.ORDERS={
         prebuff={{cast='SPWI305',spend='SPWI305'}},prebuffFrom=3},
     DIYAB={talkPrep={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},talkFrom=3,
         prebuff={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},prebuffFrom=3},
+    -- Candlekeep on the return journey. The ordinary Ogre Mages elsewhere keep their own orders.
+    BGSEONI1={leader=true,target='protagonist',bonus=M.LIGHT,
+        prebuff={{cast='SPWI305',spend='SPWI305'},{cast='SPWI212',spend='SPWI212'}},prebuffFrom=3,
+        opener={{'SPWI312','SPWI211'}},openerFrom=4},
+    BGSEONI4={deputy=true,opener={{'SPWI312','SPWI224','SPWI327','SPWI308'}},openerFrom=4},
+    BGSEONI5={hide=true,target='protagonist',bonus=M.LIGHT},
+    -- Only the three combat forms after Replace Self.
+    BGSEDPE1={leader=true,opener={{'SPWI305','SPWI401','SPWI312'}},openerFrom=4},
+    BGSEDPG1={deputy=true,opener={{'SPWI303','SPWI308'}},openerFrom=4},
+    BGSEDPT1={opener={{'SPPR503','SPPR211','SPPR208'}},openerFrom=4},
+    -- Escape caves. Prat spends a real combat round hasting the archers.
+    PRAT={leader=true,prepSkip={'SPWI305'},opener={'SPWI305',{'SPWI401','SPWI224'}},openerFrom=4,
+        scrolls=true,scrollsFrom=4},
+    SAKUL={deputy=true,opener={{'SPWI312','SPWI431'}},openerFrom=4,scrolls=true,scrollsFrom=4},
+    TAM={stacks={AROW07={0,0,0,1,2}}},
+    -- Cythandria can cast through her own stone golems.
+    CYTHAN={ruthless=true,caution=1.8,sequencers={minor={'SPWI215','SPWI215'}},
+        talkPrep={{cast='SPWI408',spend='SPWI408'},{cast='SPWI114',spend='SPWI114'},
+            {cast='SPWI212',spend='SPWI212'},{cast='SPWI311',spend='SPWI311'},
+            {cast='SPWI406',spend='SPWI406'}},talkFrom=4,
+        opener={{'SPWI421','SPWI504','SPWI423','SPWI213'}},openerFrom=4},
+    -- Undercellar. Hunt together without calling the bystanders into the fight.
+    SLYTHE={wit='clever',guard=false,call='silent',hide=true,talkPrep={'buff-potion'},talkFrom=4,
+        opener={{'POTN34','C0AS#P1','SPCL423'},{'C0AS#P1','SPCL423'}},openerFrom=4},
+    KRYSTI={wit='clever',guard=false,call='silent',allySpells={'SPWI613'},
+        contingency={spell='SPWI611',condition='emergency'},
+        sequencers={minor={'SPWI215','SPWI224'},sequencer={'SPWI312','SPWI224','SPWI412'}},sequencerFrom=4,
+        opener={{'SPWI613','SPWI609'}},openerFrom=3},
+    BGSESTLK={guard=false,call='silent'},
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
@@ -111,6 +140,10 @@ M.ARENA_LOCKS={
     AR1803={'Door1802','Door1801'},
     BG0615={'Door0614','Door0621'},
     AR0615={'Door0614','Door0621'},
+    BG2626={'Door2605a','Door2606a','Door2602a','Door2616a','Door2607a','Door2608a'},
+    AR2626={'Door2605a','Door2606a','Door2602a','Door2616a','Door2607a','Door2608a'},
+    BG0112={'DOOR0225','Door0114','Door0226','Door0224'},
+    AR0112={'DOOR0225','Door0114','Door0226','Door0224'},
     BG1009={'DOOR1008','DOOR1010'},
     BG1010={'DOOR1008','DOOR1009'},
     BG1504={'DOOR1503'},

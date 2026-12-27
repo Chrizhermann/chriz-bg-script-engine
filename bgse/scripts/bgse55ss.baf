@@ -1,0 +1,9 @@
+// A neutral hunter. Queue one ordinary attack through EEex so the general fight-script
+// installer does not assign this independent creature to either side's tactics.
+IF
+  ActionListEmpty()
+  See(Nearest([0.HUMANOID]))
+THEN
+  RESPONSE #100
+    EEex_LuaAction("EEex_Action_QueueResponseStringOnAIBase('AttackOneRound(LastSeenBy(Myself))',EEex_LuaAction_Object)")
+END

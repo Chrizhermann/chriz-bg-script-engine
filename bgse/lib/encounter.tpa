@@ -113,6 +113,17 @@ BEGIN
     ~0109~ => ~0108~
     ~0111~ => ~0108~
     ~0108~ => ~0109 0111~
+    ~2608~ => ~2626~
+    ~2627~ => ~2626~
+    ~2628~ => ~2626~
+    ~2629~ => ~2626~
+    ~2632~ => ~2626~
+    ~2633~ => ~2626~
+    ~0114~ => ~0112~
+    ~0224~ => ~0112~
+    ~0225~ => ~0112~
+    ~0226~ => ~0112~
+    ~0112~ => ~0114 0224 0225 0226~
   END
   ACTION_PHP_EACH bgse_routes AS origin => destinations BEGIN
     OUTER_SPRINT area ~%prefix%%origin%.are~
@@ -144,6 +155,52 @@ BEGIN
       PRINT ~BGSE entrance: %area% is not in this game~
     END
   END
+END
+
+// Append a self effect to a private creature without converting its other embedded effects.
+// A donor may store the inventory and spell tables after the effects, including at an empty table.
+DEFINE_PATCH_FUNCTION bgse_encounter_effect
+  INT_VAR opcode = 0 parameter1 = 0 parameter2 = 0 timing = 9
+BEGIN
+  READ_BYTE 0x33 version
+  READ_LONG 0x2c4 start
+  READ_LONG 0x2c8 count
+  SET size = (version = 1) ? 0x108 : 0x30
+  PATCH_IF (count = 0) BEGIN
+    SET start = BUFFER_LENGTH
+    WRITE_LONG 0x2c4 start
+  END
+  SET at = start + count * size
+  INSERT_BYTES at size
+  PATCH_FOR_EACH pointer IN 0x2a0 0x2a8 0x2b0 0x2b8 0x2bc BEGIN
+    READ_LONG pointer address
+    PATCH_IF (address >= at) BEGIN
+      WRITE_LONG pointer (address + size)
+    END
+  END
+  WRITE_LONG 0x2c8 (count + 1)
+  PATCH_IF (version = 1) BEGIN
+    WRITE_LONG  (at + 0x08) opcode
+    WRITE_LONG  (at + 0x0c) 1
+    WRITE_LONG  (at + 0x14) parameter1
+    WRITE_LONG  (at + 0x18) parameter2
+    WRITE_LONG  (at + 0x1c) timing
+    WRITE_SHORT (at + 0x24) 100
+    WRITE_LONG  (at + 0x9c) (0 - 1)
+  END ELSE BEGIN
+    WRITE_SHORT at opcode
+    WRITE_BYTE  (at + 0x02) 1
+    WRITE_LONG  (at + 0x04) parameter1
+    WRITE_LONG  (at + 0x08) parameter2
+    WRITE_BYTE  (at + 0x0c) timing
+    WRITE_BYTE  (at + 0x12) 100
+  END
+END
+
+DEFINE_PATCH_FUNCTION bgse_encounter_veil
+BEGIN
+  LPF DELETE_EFFECT INT_VAR match_opcode = 20 silent = 1 END
+  LPF bgse_encounter_effect INT_VAR opcode = 20 END
 END
 
 // The physical hit keeps its other effects. Magic owns the entire item if its callback is present.
@@ -396,49 +453,12 @@ BEGIN
       PATCH_IF NOT (FILE_EXISTS_IN_GAME ~%sp%.spl~) BEGIN
         PATCH_PRINT ~BGSE encounter: %cre%.cre leaves out innate %sp%: this game lacks it~
       END ELSE BEGIN
-        SET is_known = 0
-        READ_LONG 0x2a0 known_at
-        READ_LONG 0x2a4 known_count
-        FOR (k = 0; k < known_count; k += 1) BEGIN
-          PATCH_IF (known_at + 12 * k + 12 <= BUFFER_LENGTH) BEGIN
-            READ_ASCII (known_at + 12 * k) k_name (8) NULL
-            READ_SHORT (known_at + 12 * k + 8) k_level
-            READ_SHORT (known_at + 12 * k + 10) k_type
-            PATCH_IF (~%k_name%~ STRING_EQUAL_CASE ~%sp%~) AND (k_level = 0) AND (k_type = 2) BEGIN
-              SET is_known = 1
-            END
-          END
-        END
-        SET cur_cnt = 0
-        READ_LONG 0x2a8 info
-        READ_LONG 0x2ac info_count
-        READ_LONG 0x2b0 mem_at
-        READ_LONG 0x2b4 mem_count
-        FOR (i = 0; i < info_count; i += 1) BEGIN
-          PATCH_IF (info + 16 * i + 16 <= BUFFER_LENGTH) BEGIN
-            READ_SHORT (info + 16 * i + 6) row_type
-            READ_LONG (info + 16 * i + 8) first
-            READ_LONG (info + 16 * i + 12) many
-            PATCH_IF (row_type = 2) BEGIN
-              FOR (j = first; (j < first + many) AND (j < mem_count); j += 1) BEGIN
-                PATCH_IF (mem_at + 12 * j + 12 <= BUFFER_LENGTH) BEGIN
-                  READ_ASCII (mem_at + 12 * j) m_name (8) NULL
-                  PATCH_IF (~%m_name%~ STRING_EQUAL_CASE ~%sp%~) BEGIN
-                    SET cur_cnt += 1
-                  END
-                END
-              END
-            END
-          END
-        END
-        PATCH_IF (is_known = 0) OR (cur_cnt != want_cnt) BEGIN
-          REMOVE_MEMORIZED_SPELL ~%sp%~
-          PATCH_IF (is_known = 0) BEGIN
-            ADD_KNOWN_SPELL ~%sp%~ #0 ~innate~
-          END
-          ADD_MEMORIZED_SPELL ~%sp%~ #0 ~innate~ (want_cnt)
-          SET bgse_innated += 1
-        END
+        // The encounter owns both the count and the ready flags for this innate.
+        REMOVE_MEMORIZED_SPELL ~%sp%~
+        REMOVE_KNOWN_SPELL ~%sp%~
+        ADD_KNOWN_SPELL ~%sp%~ #0 ~innate~
+        ADD_MEMORIZED_SPELL ~%sp%~ #0 ~innate~ (want_cnt)
+        SET bgse_innated += 1
       END
     END
   END
@@ -1218,21 +1238,13 @@ BEGIN
             END
           END
           PATCH_IF (old >= 0) AND (old < item_count) AND (uses = 1) AND (item_at + 20 * old + 20 <= BUFFER_LENGTH) BEGIN
-            READ_ASCII (item_at + 20 * old) old_name (8) NULL
-            READ_SHORT (item_at + 20 * old + 10) old_c1
-            READ_SHORT (item_at + 20 * old + 12) old_c2
-            READ_SHORT (item_at + 20 * old + 14) old_c3
-            READ_LONG (item_at + 20 * old + 16) old_flags
-            PATCH_IF NOT ((~%old_name%~ STRING_EQUAL_CASE ~%res%~) AND (old_c1 = charges) AND (old_c2 = 0)
-                AND (old_c3 = 0) AND ((old_flags BAND 1) = 1)) BEGIN
-              WRITE_ASCIIE (item_at + 20 * old) ~%res%~ #8
-              WRITE_SHORT (item_at + 20 * old + 8) 0
-              WRITE_SHORT (item_at + 20 * old + 10) charges
-              WRITE_SHORT (item_at + 20 * old + 12) 0
-              WRITE_SHORT (item_at + 20 * old + 14) 0
-              WRITE_LONG (item_at + 20 * old + 16) 1
-              SET bgse_slotted += 1
-            END
+            WRITE_ASCIIE (item_at + 20 * old) ~%res%~ #8
+            WRITE_SHORT (item_at + 20 * old + 8) 0
+            WRITE_SHORT (item_at + 20 * old + 10) charges
+            WRITE_SHORT (item_at + 20 * old + 12) 0
+            WRITE_SHORT (item_at + 20 * old + 14) 0
+            WRITE_LONG (item_at + 20 * old + 16) 1
+            SET bgse_slotted += 1
           END ELSE BEGIN
             PATCH_IF (old >= 0) AND (old < item_count) AND (slots_at + 2 * slot_idx + 2 <= BUFFER_LENGTH) BEGIN
               WRITE_SHORT (slots_at + 2 * slot_idx) 0xffff
@@ -1335,5 +1347,130 @@ BEGIN
         ADD_CRE_ITEM ~%item%~ #1 #0 #0 ~NONE~ ~INV1 INV2 INV3 INV4 INV5 INV6 INV7 INV8 INV9 INV10 INV11 INV12 INV13 INV14 INV15 INV16~
       SET bgse_given += 1
     END
+  END
+END
+
+// 27. Leave the disguise's dialogue and its class script in place. The change script
+// has priority even over Elminster's first greeting if the party attacks on sight.
+DEFINE_ACTION_FUNCTION bgse_catacomb_form
+  INT_VAR hp = 0 class = 1 level = 10 int = 0 wis = 0
+  STR_VAR disguise = ~~ script = ~~ native = ~~ change = ~~ form = ~~ book = ~~
+BEGIN
+  COPY_EXISTING ~doppgr.cre~ ~override/%form%.cre~
+    SAY NAME1 ~Greater Doppelganger~
+    SAY NAME2 ~Greater Doppelganger~
+    WRITE_ASCIIE 0x280 ~%disguise%~ #32
+    WRITE_BYTE 0x270 255
+    WRITE_BYTE 0x273 class
+    WRITE_BYTE 0x234 level
+    WRITE_SHORT 0x24 hp
+    WRITE_SHORT 0x26 hp
+    PATCH_IF int BEGIN WRITE_BYTE 0x23a int END
+    WRITE_BYTE 0x23b wis
+    WRITE_ASCII 0x248 ~BGSEDOP~ #8
+    WRITE_ASCII 0x250 ~~ #8
+    WRITE_ASCII 0x258 ~~ #8
+    WRITE_ASCII 0x260 ~~ #8
+    WRITE_ASCII 0x268 ~~ #8
+    WRITE_ASCII 0x2cc ~~ #8
+    REMOVE_KNOWN_SPELLS
+    REMOVE_MEMORIZED_SPELLS
+    LPF bgse_encounter_book STR_VAR cre = EVAL ~%form%~ book = EVAL ~%book%~ END
+    // Gorion keeps his level. His two extra third-level slots fit both signature spells.
+    PATCH_IF ~%disguise%~ STRING_EQUAL ~GORION3~ BEGIN
+      LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 2 parameter2 = 4 END
+    END
+
+  // Keep the game's visual effects. Supply the replacement on every ability even
+  // when a mod removed it, duplicated it or pointed it at a different creature.
+  COPY_EXISTING ~%native%.spl~ ~override/%change%.spl~
+    LPF DELETE_EFFECT INT_VAR check_globals = 1 check_headers = 1 match_opcode = 151 silent = 1 END
+    // A casting-only spell needs an ability to deliver the new effect. Make room
+    // before the casting effects and leave their indices relative to their table.
+    READ_SHORT 0x68 abilities
+    PATCH_IF (abilities = 0) BEGIN
+      READ_LONG 0x6a effects
+      READ_SHORT 0x6e first
+      READ_SHORT 0x70 count
+      INSERT_BYTES 0x72 0x28
+      WRITE_LONG 0x64 0x72
+      WRITE_SHORT 0x68 1
+      WRITE_LONG 0x6a ((count = 0) ? BUFFER_LENGTH : (effects + 0x28))
+      WRITE_BYTE 0x72 1
+      WRITE_SHORT 0x74 2
+      WRITE_BYTE 0x7e 5
+      WRITE_SHORT 0x80 1
+      WRITE_SHORT 0x82 1
+      WRITE_SHORT 0x92 ((count = 0) ? 0 : (first + count))
+      WRITE_SHORT 0x98 1
+    END
+    LPF ADD_SPELL_EFFECT INT_VAR opcode = 151 target = 2 power = 3 timing = 1 resist_dispel = 0
+        STR_VAR resource = EVAL ~%form%~ END
+
+  ACTION_IF FILE_EXISTS_IN_GAME ~%disguise%.cre~ BEGIN
+    COPY ~bgse/scripts/bgsechng.baf~ ~override/%script%.bcs~
+      EVALUATE_BUFFER
+      COMPILE_BAF_TO_BCS
+    COPY_EXISTING ~%disguise%.cre~ ~override~
+      WRITE_ASCIIE 0x248 ~%script%~ #8
+      WRITE_ASCII 0x258 ~~ #8
+  END ELSE BEGIN
+    PRINT ~BGSE encounter: %disguise%.cre is not in this game~
+  END
+END
+
+// Only the four scripted exits change. All SAY, reply, journal and interjection
+// references stay with their original states. The area owns the end of the walk.
+<<<<<<<< .../bgse-inline/bgse-lure.d
+ALTER_TRANS ~ELMINS4~ BEGIN %state% END BEGIN 0 END BEGIN
+  "ACTION" ~%actions%~
+END
+>>>>>>>>
+
+DEFINE_ACTION_FUNCTION bgse_catacomb_lure
+  RET bgse_forms
+BEGIN
+  OUTER_SET bgse_forms = 0
+  OUTER_SPRINT area ~BG2619~
+  ACTION_IF GAME_IS ~bgee~ BEGIN OUTER_SPRINT area ~AR2619~ END
+  // Dialogue and area scripts share one state machine. Install them together.
+  OUTER_SET ready = 1
+  ACTION_FOR_EACH resource IN ~%area%.bcs~ ~elmins4.dlg~ ~doppgr.cre~ ~spwi987.spl~ ~spwi988.spl~ BEGIN
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~%resource%~ BEGIN
+      PRINT ~BGSE encounter: %resource% is not in this game, leaving the catacomb disguises in place~
+      OUTER_SET ready = 0
+    END
+  END
+  ACTION_IF ready BEGIN
+    COMPILE ~bgse/scripts/bgsedop.baf~
+    LAF bgse_catacomb_form INT_VAR hp = 72 int = 18 wis = 16
+      STR_VAR disguise = ~ELMINS4~ script = ~BGSEGDCE~ native = ~SPWI988~ change = ~BGSE988E~ form = ~BGSEDPE1~
+              book = ~wizard1=SPWI114,SPWI106,SPWI112 wizard2=SPWI212,SPWI212,SPWI201,SPWI224 wizard3=SPWI305,SPWI312 wizard4=SPWI401,SPWI408 wizard5=SPWI505~
+    END
+    LAF bgse_catacomb_form INT_VAR hp = 65 int = 17 wis = 15 level = 9
+      STR_VAR disguise = ~GORION3~ script = ~BGSEGDCG~ native = ~SPWI987~ change = ~BGSE987G~ form = ~BGSEDPG1~
+              book = ~wizard1=SPWI114,SPWI112,SPWI112 wizard2=SPWI212,SPWI211 wizard3=SPWI308,SPWI308,SPWI303,SPWI303,SPWI303~
+    END
+    LAF bgse_catacomb_form INT_VAR hp = 62 wis = 18 class = 3
+      STR_VAR disguise = ~TETHTO3~ script = ~BGSELDCT~ native = ~SPWI987~ change = ~BGSE987T~ form = ~BGSEDPT1~
+              book = ~priest1=SPPR101,SPPR113,SPPR111 priest2=SPPR208,SPPR211,SPPR214 priest3=SPPR314,SPPR316 priest4=SPPR406,SPPR403 priest5=SPPR503,SPPR503~
+    END
+    OUTER_SET bgse_forms = 3
+    // Address the unused exits only within the dialogue's state table.
+    COPY_EXISTING ~elmins4.dlg~ ~override~
+      READ_LONG 0x08 states ELSE 0
+    BUT_ONLY
+    OUTER_FOR (state = 4; state < states AND state <= 7; ++state) BEGIN
+      OUTER_TEXT_SPRINT actions ~SetGlobal("BGSE_CatacombLure","MYAREA",2)~
+      ACTION_IF state = 4 BEGIN
+        OUTER_TEXT_SPRINT actions ~SetGlobal("BGSE_CatacombLure","MYAREA",1)
+SetGlobalTimer("BGSE_CatacombLureT","MYAREA",24)
+ActionOverride("GORION3",MoveToPoint([554.1133]))
+ActionOverride("TETHTO3",MoveToPoint([610.1163]))
+MoveToPoint([635.1106])~
+      END
+      COMPILE EVALUATE_BUFFER ~.../bgse-inline/bgse-lure.d~
+    END
+    EXTEND_TOP ~%area%.bcs~ ~bgse/scripts/bgse2619.baf~
   END
 END

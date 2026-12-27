@@ -58,6 +58,37 @@ local function tacticDefaults(g)
         leaderSpacing=hook.ini(g,'LeaderSpacing',reactiveFallback)~=0,
     }
 end
+-- The BAF calls this on the actual owner at encounter start, before anyone needs to see an
+-- enemy. LOCALS survives saves and area re-entry, so spent arrows never come back. Use the
+-- engine's remove-item operation for zero. A zero-charge CItem would still occupy a slot.
+local function scaleItems(g,sprite)
+    local orders=encounters.ORDERS[sprite.m_resref:get():match('^[^%z]*'):upper()]
+    if not orders or not orders.stacks or g.EEex_Sprite_GetLocalInt(sprite,'BGSE_STACKS')~=0 then return false end
+    local difficulty=g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel
+    if not difficulty or difficulty<1 or difficulty>5 then return false end
+    local slots=sprite.m_equipment.m_items
+    for name,counts in pairs(orders.stacks) do
+        local ref=name:upper()
+        for slot=0,38 do
+            local item=slots:get(slot)
+            if item and (not g.EEex_UDToPtr or g.EEex_UDToPtr(item)~=0) and
+                item.cResRef:get():match('^[^%z]*'):upper()==ref then
+                local amount=counts[difficulty]
+                if amount==0 then
+                    local pack=slot>=18 and slot<=33
+                    g.EEex_GameObject_ApplyEffect(sprite,{effectID=pack and 123 or 112,res=ref,
+                        effectAmount=3,durationType=1,sourceID=sprite.m_id})
+                else
+                    item.m_useCount1=amount
+                end
+                break
+            end
+        end
+    end
+    g.EEex_Sprite_SetLocalInt(sprite,'BGSE_STACKS',1)
+    return true
+end
+
 function M.install(g,options)
     dispelArrow.install(g)
     options=options or {}
@@ -133,6 +164,12 @@ function M.install(g,options)
     end
     local root=hook.install(g,options)
     rootRef=root
+    g.BGSE_ScaleItems=function(sprite)
+        if not root.gate:on() then return false end
+        local ok,scaled=pcall(scaleItems,g,sprite)
+        if not ok then (g.print or print)('[BGSE] Could not scale encounter items: '..tostring(scaled)) end
+        return ok and scaled
+    end
     root.ui=uiInstance
     root.arena=arenaInstance
     root.respawn=respawnInstance

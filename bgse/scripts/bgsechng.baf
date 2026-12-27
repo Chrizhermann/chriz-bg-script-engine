@@ -1,0 +1,24 @@
+// Compiled separately for each disguise. An attack breaks the lure for all three.
+// Each survivor replaces itself, so an early kill cannot spawn an extra combatant.
+IF
+  OR(2)
+    Global("BGSE_CatacombLure","MYAREA",2)
+    AttackedBy([ANYONE],DEFAULT)
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("K#DOPPLEGANGER_CHANGE","MYAREA",1)
+    SetGlobal("BGSE_CatacombLure","MYAREA",2)
+    ApplySpellRES("%change%",Myself)
+END
+
+IF
+  OR(2)
+    Global("BGSE_CatacombLure","MYAREA",2)
+    AttackedBy([ANYONE],DEFAULT)
+THEN
+  RESPONSE #100
+    SetGlobal("K#DOPPLEGANGER_CHANGE","MYAREA",1)
+    SetGlobal("BGSE_CatacombLure","MYAREA",2)
+    ApplySpellRES("%native%",Myself)
+END

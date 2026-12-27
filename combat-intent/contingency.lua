@@ -422,6 +422,7 @@ local function hasExistingTier(existingInnates,tier)
 end
 
 local function buildTierSequencer(tier,spec,casterLevel,difficulty,entries,byResref,orders,existingInnates,lookup,cfg)
+    if tier=='sequencer' and type(orders)=='table' and difficulty<(orders.sequencerFrom or 1) then return nil end
     if type(orders)=='table' and orders.sequencers==false then return nil end
     local explicit=type(orders)=='table' and type(orders.sequencers)=='table' and orders.sequencers[tier] or nil
     if explicit==false then return nil end

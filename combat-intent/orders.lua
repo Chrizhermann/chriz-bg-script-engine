@@ -34,6 +34,10 @@
 --
 -- ruthless=true allows area offensive, debuff and removal spells even when allies stand in the blast
 -- area; foes charmed by the caster's side and the caster itself are still protected.
+-- allySpells adds creature-targeted buffs the caster may share. caution sets its risk weighting.
+-- scrolls allows offensive scrolls from scrollsFrom (default Hard). sequencerFrom gates the
+-- Spell Sequencer tier alone. stacks gives each named item one count per difficulty at encounter
+-- start, from Easiest to Insane. Each name addresses the first such stack in engine slot order.
 --
 -- leave=true lets the creature leave the fight for good as its SCS script has it (its vanishing exit
 -- when badly hurt, bgse/lib/hook.tpa); by default the engine keeps it in the fight (Christopher,
@@ -93,7 +97,20 @@ local function level(v) return number(v) and v>=1 and v<=5 and v==math.floor(v) 
 local CONDITIONS={seen=true,hp75=true,hp50=true,emergency=true,['ward-broken']=true}
 local function validSpellList(v,minN,maxN)
     if type(v)~='table' or #v<minN or #v>maxN then return false end
-    for i,s in pairs(v) do if type(i)~='number' or not resref(s) then return false end end
+    for i=1,#v do if not resref(v[i]) then return false end end
+    for i in pairs(v) do if not number(i) or i%1~=0 or i<1 or i>#v then return false end end
+    return true
+end
+local function validStacks(v)
+    if type(v)~='table' or next(v)==nil then return false end
+    for item,counts in pairs(v) do
+        if not resref(item) or type(counts)~='table' then return false end
+        for i in pairs(counts) do if not level(i) then return false end end
+        for i=1,5 do
+            local n=counts[i]
+            if not number(n) or n%1~=0 or n<0 or n>65535 then return false end
+        end
+    end
     return true
 end
 local function validContingency(v)
@@ -150,8 +167,14 @@ function M.check(o)
         elseif k=='always' then
             if type(v)~='boolean' then return false,'always' end
         elseif k=='guard' or k=='hide' or k=='prep' or k=='doors' or k=='leave' or k=='ruthless' or
-            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' then
+            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' or k=='scrolls' then
             if type(v)~='boolean' then return false,k end
+        elseif k=='allySpells' then
+            if not validSpellList(v,1,math.huge) then return false,k end
+        elseif k=='caution' then
+            if not number(v) or v<0.1 or v>5 then return false,k end
+        elseif k=='stacks' then
+            if not validStacks(v) then return false,k end
         elseif k=='reflex' then
             if v~='none' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
         elseif k=='await' then
@@ -176,7 +199,8 @@ function M.check(o)
         elseif k=='opener' then
             if type(v)~='table' or #v==0 then return false,k end
             for i,s in pairs(v) do if type(i)~='number' or not step(s) then return false,k end end
-        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' then
+        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' or
+            k=='scrollsFrom' or k=='sequencerFrom' then
             if not level(v) then return false,k end
         elseif k=='wit' then
             if v~='dull' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end

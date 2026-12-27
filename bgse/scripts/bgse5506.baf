@@ -1,0 +1,14 @@
+// Prat attracts the cave's inhabitants. Neither side controls them.
+IF
+  Global("BGSE_CaveSpiders","MYAREA",0)
+  DifficultyGT(NORMAL)
+  Allegiance("prat",ENEMY)
+  !Dead("prat")
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_CaveSpiders","MYAREA",1)
+    DisplayStringHead("prat",%bgse_spider_bark%)
+    CreateCreature("bgse55sp",[728.762],0)
+    CreateCreature("bgse55sp",[1128.438],0)
+END
