@@ -218,6 +218,8 @@ local spells=require('combat-intent.spells')
 local targeting=require('combat-intent.targeting')
 local defence=require('combat-intent.defence')
 local weapons=require('combat-intent.weapons')
+local harm=require('combat-intent.harm')
+local dispelArrow=require('adapters.eeex.dispel_arrow')
 local threat=require('combat-intent.threat')
 local choice=require('combat-intent.choice')
 local summons=require('combat-intent.summons')
@@ -617,6 +619,241 @@ function M.orderBook(t)
     return book
 end
 
+local function specialArrow(arm)
+    return arm and (arm.ammo=='AROW07' or arm.ammo=='AROW06')
+end
+
+local function carriesAmmo(caster,ammo)
+    if caster.weapon and caster.weapon.ammo==ammo then return true end
+    for _,arm in ipairs(caster.arsenal or {}) do if arm.ammo==ammo then return true end end
+    return false
+end
+
+function M.hasDispelArrow(caster) return carriesAmmo(caster,'AROW07') end
+
+-- Active effects are authoritative when available. A plain snapshot can also describe
+-- the visible protection directly (STATE.IDS: blur 0x20000000, images 0x40000000).
+function M.arrowValue(caster,e,arm,profile)
+    if not arm or arm.ammo~='AROW07' or not arm.ranged or not weapons.reachable(caster,e,profile,arm)
+        or weapons.immuneTo(e,arm) or weapons.missileBlocked(e,arm) or e.dispelScreen then return 0 end
+    for _,p in ipairs(e.protections) do if dispelArrow.screen(p) then return 0 end end
+    local rank=e.arrowRank
+    if rank==nil then
+        local _,priority,blocked=dispelArrow.outermost(e.wards or {})
+        if blocked then return 0 end
+        rank=priority
+        if (e.skins or 0)>0 or (e.stoneskins or 0)>0 then rank=math.min(rank or 2,2)
+        elseif (e.mirror or 0)>0 or targeting.has(e.state,0x40000000) then rank=math.min(rank or 7,7)
+        elseif targeting.has(e.state,0x20000000) then rank=math.min(rank or 8,8)
+        elseif targeting.has(e.state,UNSEEN) then rank=math.min(rank or 9,9)
+        elseif targeting.has(e.state,targeting.STATE.hasted) then rank=math.min(rank or 10,10) end
+    end
+    if not rank then return 0 end
+    -- One layer per hit, priced as a share of the target, like weaponOptions.
+    local value=rank<=4 and 0.45 or rank<=9 and 0.32 or rank<=11 and 0.22 or 0.12
+    return value*threat.hitChance(arm.thac0,e.ac)
+end
+
+-- Keep the shooter clear even if protected. The radius includes a small margin
+-- around a Fireball and uses the same world distances as spell targeting.
+local blastRadius=260
+function M.detonationSafe(frame,center,order)
+    if order and order.ruthless==true then return true end
+    if targeting.distance(frame.self,center)<=blastRadius then return false end
+    for _,ally in ipairs(frame.blastAllies or frame.allies) do
+        if targeting.alive(ally) and targeting.distance(ally,center)<=blastRadius
+            and harm.resisted(ally,'fire')>0 then return false end
+    end
+    return true
+end
+
+-- weaponOptions already priced the direct hit. Count the same explosion on
+-- bystanders, never the bow's physical damage or the shooter's attack riders.
+-- A snapshot without an item classification uses the base arrow's 6d6 fire.
+local baseFire={types={fire=21},save={spell=true},saveForHalf=true}
+local function blastValue(input,shot,arm,center)
+    local frame=input.frame
+    if not weapons.reachable(frame.self,center,input.mind,arm)
+        or not M.detonationSafe(frame,center,input.orders) then return nil end
+    local chance=threat.hitChance(arm.thac0,center.ac)
+    local extra=0
+    for _,e in ipairs(frame.enemies) do
+        if e.id~=center.id and targeting.alive(e) and targeting.seen(frame.self,e)
+            and targeting.distance(e,center)<=blastRadius and not targeting.protected(e,arm.strike or {}) then
+            local roles=spells.view(arm.strike,targeting.holds(e))
+            local damage=not arm.strike and baseFire or roles and roles.damage
+            local fire=damage and damage.types and damage.types.fire
+            if fire and fire>0 then
+                local part={types={fire=fire},save=damage.save,saveForHalf=damage.saveForHalf,
+                    saveBonus=damage.saveBonus,resisted=damage.resisted}
+                local worth,hp=harm.damage(part,e,input.mind.killBonus,targeting.floor(e,roles))
+                if hp>0 then
+                    shot.hits[#shot.hits+1]=e.id
+                    shot.expected[e.id]=hp*chance
+                    extra=extra+worth*chance
+                end
+            end
+        end
+    end
+    return extra*weapons.paced(shot.slot and weapons.switchSeconds or 0)
+end
+
+local function shallow(t)
+    local copy={}
+    for k,v in pairs(t) do copy[k]=v end
+    return copy
+end
+
+-- A decision owns its item rows (book builds them afresh), but minds, their ally sets and
+-- classified abilities are cached. Only expose a scroll's casting ability to the scorers.
+function M.encounterInput(input)
+    local own=input.orders
+    if not own then return end
+    if own.allySpells or own.caution then
+        local m=shallow(input.mind)
+        if own.allySpells then
+            m.allySpells=shallow(m.allySpells or {})
+            for _,res in ipairs(own.allySpells) do m.allySpells[res:upper()]=true end
+        end
+        m.caution=own.caution or m.caution
+        input.mind=m
+    end
+    -- Some Haste variants clear conflicting effects on allies. Score the ordered ally-area
+    -- buff as a defence, without changing the cached spell or how the engine delivers it.
+    if input.opener then
+        local step=input.opener.steps[input.opener.next]
+        -- A situational counter may be passed over immediately for the following Haste.
+        if type(step)=='table' and step.reveal then step=input.opener.steps[input.opener.next+1] end
+        for _,res in ipairs(type(step)=='table' and step or {step}) do
+            for _,row in ipairs(input.spells) do
+                local s=row.spell
+                local r=s and s.roles
+                if row.resref==res and r and s.area and s.area.filter=='allies' and r.buff and
+                    r.removal and r.removal.secondaries then
+                    row.spell=shallow(s)
+                    row.spell.roles=shallow(r)
+                    row.spell.roles.removal=nil
+                end
+            end
+        end
+    end
+    if own.stacks and own.stacks.POTN14 then input.items=orders.beltItems(input) end
+    if own.meleeAbility and (not input.opener or not orders.inMelee(input.frame)) then
+        for _,row in ipairs(input.spells) do
+            if orders.meleeAbility(own,row.resref) then row.usable=false end
+        end
+    end
+    if own.scrolls and (input.difficulty or 0)>=(own.scrollsFrom or 4) then
+        for _,it in ipairs(input.items) do
+            local cast=it.abilities[1]
+            if it.itemType==11 and cast and (cast.uses==nil or cast.uses>0) then
+                if choice.attack(cast.effect) then
+                    it.itemType=choice.potionItemType
+                elseif summons.summon(cast.effect) then
+                    -- Summoning scrolls use the same aiming, cap and valuation as a spell.
+                    -- Keep the item identity for UseItemPoint when the action is emitted.
+                    input.spells[#input.spells+1]={list='item',resref=it.resref,level=choice.attackItemLevel,
+                        ready=1,usable=true,spell=cast.effect}
+                end
+            end
+        end
+    end
+end
+
+-- Score normal weapons first. Removing the selected arrow from the hand makes every
+-- alternative a real switch, including the best remaining stack on the very same bow.
+function M.quiverDecision(input)
+    local caster=input.frame.self
+    local detonation=carriesAmmo(caster,'AROW06')
+    if not detonation and not M.hasDispelArrow(caster) then return choice.decide(input) end
+    local plain=shallow(input)
+    plain.frame=shallow(input.frame)
+    local hand=shallow(caster)
+    plain.frame.self=hand
+    if specialArrow(hand.weapon) then hand.weapon=nil end
+    hand.arsenal={}
+    for _,arm in ipairs(caster.arsenal or {}) do
+        if not specialArrow(arm) then hand.arsenal[#hand.arsenal+1]=arm end
+    end
+    local d,why,options,rejected=choice.decide(plain)
+    if not input.mind.weapons or not d or (d.melee and not d.walk) or
+        (d.kind~='weapon' and not (d.kind=='wait' and why=='no-option')) then
+        return d,why,options,rejected
+    end
+    -- A depleted ordinary stack can leave the game selecting a special arrow
+    -- automatically. Check that stack on holds too, and select by quiver slot.
+    local ordinary=choice.arsenal(hand)[d.arm]
+    if ordinary and ordinary.ammo and ordinary.quiver then
+        d.arrow=ordinary
+        if d.slot then d.slot,d.abilityNum=ordinary.quiver,0 end
+    end
+
+    -- Reuse the real damage, hit, switch, focus and interruption scores. Keep each
+    -- option's hits and expected damage attached to the enemy it was computed for.
+    local arms=choice.arsenal(caster)
+    local enemies,possible={},detonation
+    for _,e in ipairs(input.frame.enemies) do
+        enemies[e.id]=e
+        if e.arrowRank~=false then possible=true end
+    end
+    if not possible then return d,why,options,rejected end
+    local best,summon,blast
+    local ordered=input.ordered or orders.of(input)
+    for _,shot in ipairs(choice.weaponOptions(input)) do
+        local arm,e=arms[shot.arm],enemies[shot.target]
+        if specialArrow(arm) and (not ordered or not ordered.always or ordered.ids[e.id]) then
+            local extra
+            if arm.ammo=='AROW06' then extra=blastValue(input,shot,arm,e)
+            else extra=M.arrowValue(caster,e,arm,input.mind) end
+            if extra and (extra>0 or arm.ammo=='AROW06') then
+                shot.score,shot.worth=shot.score+extra,shot.worth+extra
+                shot.ammo,shot.slot,shot.abilityNum=arm.ammo,arm.quiver or arm.slot,0
+                shot.arrow=arm
+                if arm.ammo=='AROW06' then
+                    if not blast or shot.score>blast.score then blast=shot end
+                elseif targeting.summoned(e) or e.summoned or e.summon then
+                    if not summon or shot.score>summon.score then summon=shot end
+                elseif not best or shot.score>best.score then best=shot end
+            end
+        end
+    end
+    -- Rahvin opens a visible ward first. Once no such shot beats the
+    -- ordinary arrows, weigh the best ally-safe explosion against them.
+    if not best or best.score<=(d.score or 0) then
+        best=summon
+        if blast and (not best or blast.score>best.score) then best=blast end
+    end
+    if best and best.score>(d.score or 0) then
+        best.ordered=orders.on(input,best) or nil
+        table.insert(options,1,best)
+        return best,'weapon',options,rejected
+    end
+    return d,why,options,rejected
+end
+
+-- arsenal.hand and the first compatible stack on a stowed bow report the launcher
+-- slot. Resolve the actual stack so a previous selection cannot change the shot.
+local function arrowSlot(sprite,arm)
+    local equipment=sprite.m_equipment
+    local function matches(slot)
+        local it=equipment.m_items:get(slot)
+        return it and text(it.cResRef:get())==arm.ammo
+    end
+    if arm.slot and arm.slot>=11 and arm.slot<=14 then
+        if matches(arm.slot) then return arm.slot end
+        return nil
+    end
+    for _,slot in ipairs(sense.quiver) do if matches(slot) then return slot end end
+end
+
+-- Only the fields the gate needs to check again. In particular, never copy
+-- a cached classification and all of its linked spell records into a claim.
+local function arrowCheck(arm)
+    if not arm then return nil end
+    return {ammo=arm.ammo,slot=arm.slot,quiver=arm.quiver,thac0=arm.thac0,
+        ranged=arm.ranged,range=arm.range,flags=arm.flags,enchantment=arm.enchantment,projectile=arm.projectile}
+end
+
 function M.new(g,options)
     options=options or {}
     local reader=options.reader or resources.new(g)
@@ -761,7 +998,8 @@ function M.new(g,options)
         local c={int=g.EEex_Sprite_GetStat(sprite,M.intStat),wis=g.EEex_Sprite_GetStat(sprite,M.wisStat),
             level=lv,general=reader.idsName('GENERAL',t.m_General),race=reader.idsName('RACE',t.m_Race),
             class=reader.idsName('CLASS',t.m_Class),family=family,resref=res,difficulty=difficulty(),
-            witOverride=ord and ord.wit or nil,witBonus=ord and ord.witBonus or nil,witFrom=ord and ord.witFrom or nil}
+            witBonus=ord and ord.witBonus or nil}
+        c.witOverride,c.witFrom=orders.witAt(ord,c.difficulty)
         local key=table.concat({tostring(c.int),tostring(c.wis),tostring(lv),tostring(t.m_General),tostring(t.m_Race),
             tostring(t.m_Class),tostring(family),c.resref,tostring(c.difficulty),
             tostring(c.witOverride),tostring(c.witBonus),tostring(c.witFrom),mindVersion},':')
@@ -823,6 +1061,39 @@ function M.new(g,options)
     local function get(id)
         local object=g.EEex_GameObject_Get(id)
         if object and g.EEex_GameObject_IsSprite(object,false) then return object end
+    end
+    -- sense.frame reads resistance details only for enemies. Detonation
+    -- archers also need their allies' current fire resistance.
+    local function blastGuards(sprite,frame)
+        local guards,seen={},{}
+        frame.blastAllies=guards
+        for _,ally in ipairs(frame.allies) do
+            local a=get(ally.id)
+            seen[ally.id]=true
+            local guard=shallow(ally)
+            if a then guard.resist={fire=g.EEex_Sprite_GetStat(a,sense.resists.fire)} end
+            guards[#guards+1]=guard
+        end
+        -- An ally beyond the shooter's sight can still be inside the far edge of
+        -- a blast. Use these positions only to rule out dangerous shots.
+        local area=sprite.m_pArea
+        if not area then return end
+        local side=sense.side(frame.self.ea)
+        for _,key in ipairs(sense.areaLists) do
+            if area[key] then
+                g.EEex_Utility_IterateCPtrList(area[key],function(id)
+                    if id==sprite.m_id or seen[id] then return end
+                    seen[id]=true
+                    local a=get(id)
+                    if not a or a.m_active==0 or sense.side(a.m_typeAI.m_EnemyAlly)~=side then return end
+                    local guard={x=a.m_pos.x,y=a.m_pos.y,hp=a.m_baseStats.m_hitPoints}
+                    if targeting.distance(frame.self,guard)<=sense.sightRange+blastRadius then
+                        guard.resist={fire=g.EEex_Sprite_GetStat(a,sense.resists.fire)}
+                        guards[#guards+1]=guard
+                    end
+                end)
+            end
+        end
     end
     -- The creature with id, dead or alive: a target that died still shows the hit points it lost.
     local function any(id)
@@ -981,7 +1252,7 @@ function M.new(g,options)
         if a.ammo then strike=item(a.ammo)[1] else strike=item(a.item)[a.ability] end
         return {item=a.item,damage=a.damage,damageType=a.damageType,apr=a.apr or weapons.baseApr,thac0=a.thac0,
             ranged=a.ranged==true,range=a.range,swing=a.swing,flags=a.flags,enchantment=a.enchantment,strike=strike,fist=a.fist,
-            slot=a.slot,abilityNum=a.abilityNum,ammo=a.ammo,projectile=a.projectile,backstab=a.backstab,itemType=a.itemType,
+            slot=a.slot,abilityNum=a.abilityNum,ammo=a.ammo,quiver=a.quiver,projectile=a.projectile,backstab=a.backstab,itemType=a.itemType,
             body=a.body,
             str=a.str,strExtra=a.strExtra,strengthHit=a.strengthHit,strengthDamage=a.strengthDamage}
     end
@@ -1477,6 +1748,7 @@ function M.new(g,options)
     -- them (dispels), and the game's difficulty (1 to 5).
     local function lore(input)
         input.stays,input.dispels,input.difficulty=stays,dispels,difficulty()
+        M.encounterInput(input)
         return input
     end
     -- Forgets the zones of area that are gone (not in present).
@@ -2045,6 +2317,28 @@ function M.new(g,options)
             local list={}
             for _,a in ipairs(others) do list[#list+1]=arms(a) end
             frame.self.arsenal=list
+            local dispel=M.hasDispelArrow(frame.self)
+            local blast=carriesAmmo(frame.self,'AROW06')
+            if dispel or blast then
+                for _,arm in ipairs(choice.arsenal(frame.self)) do
+                    if arm.ammo then arm.quiver=arrowSlot(sprite,arm) end
+                end
+                if blast then blastGuards(sprite,frame) end
+            end
+            if dispel then
+                for _,e in ipairs(frame.enemies) do
+                    local target=get(e.id)
+                    local ok,reason,rank=pcall(dispelArrow.inspect,g,target,tick,single)
+                    e.arrowRank=ok and rank or false
+                    if not ok then
+                        counts.wardFailures=counts.wardFailures+1
+                        if not wardError then
+                            wardError=tostring(reason):sub(1,200)
+                            record({kind='error',where='arrow',error=wardError})
+                        end
+                    end
+                end
+            end
             if missing and not tableError then
                 tableError=tostring(missing):sub(1,200)
                 record({kind='error',where='tables',error=tableError})
@@ -2340,7 +2634,7 @@ function M.new(g,options)
                     if found then break end
                 end
                 if found then out[#out+1]=('UseItem("%s",Myself)'):format(found) end
-            elseif type(e)=='table' and reader.get('SPL',e.cast:upper()) then
+            elseif type(e)=='table' and talk.available(e,level) and reader.get('SPL',e.cast:upper()) then
                 local sp=e.spend:upper()
                 local cu=e.cast:upper()
                 for _,row in ipairs(type(rows)=='table' and rows or {}) do
@@ -2531,14 +2825,29 @@ function M.new(g,options)
     end
     function opener.of(id,own,tick)
         if type(own)~='table' or type(own.opener)~='table' then return nil end
-        if type(own.openerFrom)=='number' and (difficulty() or 0)<own.openerFrom then return nil end
+        local steps=own.opener
+        if type(own.openerFrom)=='number' and (difficulty() or 0)<own.openerFrom then
+            if not own.meleeAbility or difficulty()~=3 then return nil end
+            steps={own.meleeAbility}
+        end
         local st=openings[id]
         if not st then
             if openingCount>=M.cacheLimit then openings,openingCount={},0 end
             st={next=1,since=tick};openings[id]=st;openingCount=openingCount+1
         end
-        if tick-st.since>orders.openerSeconds*M.ticksPerSecond or st.next>#own.opener then return nil end
-        return {steps=own.opener,next=st.next}
+        if tick-st.since>orders.openerSeconds*M.ticksPerSecond or st.next>#steps then return nil end
+        return {steps=steps,next=st.next}
+    end
+    -- A recent sighting that vanished on visible ground is a clue. Never read an unseen
+    -- enemy's current position or target it with the caster's self-centred detection.
+    function opener.vanished(sprite,frame,tick,step)
+        if type(step)~='table' or not step.reveal or (difficulty() or 3)<step.from or
+            not director or not director.clues then return end
+        local seen={}
+        for _,e in ipairs(frame.enemies) do seen[e.id]=true end
+        for _,c in ipairs(director:clues(sprite.m_id,tick)) do
+            if not seen[c.id] and tick-c.tick<=search.vanishTicks and sense.sees(g,sprite,c.x,c.y) then return true end
+        end
     end
     -- Creature id took step k of its opener at tick (its cast or drink started, or its watch began): an
     -- 'opener' row, and the steps up to k are behind it.
@@ -2829,8 +3138,41 @@ function M.new(g,options)
             w2.lastFocus[area]=nil
         end
     end
+    -- A different archer can remove the last layer, or an ally can move into
+    -- the blast. Check before queueing and before holding a multi-attack round.
+    function w2.arrowReady(sprite,target,seen,arm,tick)
+        if not arm.quiver or arrowSlot(sprite,arm)~=arm.quiver then return false end
+        if arm.ammo=='AROW06' then
+            local frame=sense.frame(g,sprite,tick,false)
+            if not frame then return false end
+            for _,e in ipairs(frame.enemies) do
+                if e.id==seen.id then
+                    sense.details(g,target,seen)
+                    blastGuards(sprite,frame)
+                    local order=orderBook[text(sprite.m_resref:get())]
+                    return weapons.reachable(frame.self,seen,nil,arm) and not weapons.immuneTo(seen,arm)
+                        and not weapons.missileBlocked(seen,arm) and M.detonationSafe(frame,seen,order)
+                end
+            end
+            return false
+        end
+        if arm.ammo~='AROW07' then return true end
+        local ok,_,rank=pcall(dispelArrow.inspect,g,target,tick,single)
+        if not ok or not rank then return false end
+        seen.arrowRank=rank
+        sense.details(g,target,seen)
+        local caster={x=sprite.m_pos.x,y=sprite.m_pos.y,
+            seeInvisible=g.EEex_Sprite_GetStat(sprite,sense.stats.seeInvisible)>0 or
+                g.EEex_Sprite_GetStat(sprite,sense.stats.trueSight)>0}
+        return M.arrowValue(caster,seen,arm)>0
+    end
     function w2.emit(sprite,id,family,tick,d,why,options,rejected,input,seen,rows)
         local frame,fight=input.frame,input.fight
+        if d.kind=='summon' then
+            for _,row in ipairs(rows) do
+                if row.list=='item' and row.resref==d.resref then d.use=true;break end
+            end
+        end
         local top={}
         for i=1,math.min(3,#(options or {})) do
             local o=options[i]
@@ -2876,7 +3218,7 @@ function M.new(g,options)
             alacrity=frame.self.alacrity or nil,release=d.release,use=d.use,creatures=d.creatures,count=d.count,
             rest=d.rest,slots=input.slots,finish=d.finish,aura=frame.self.aura~=0 and frame.self.aura or nil,
             inZones=zoneView(input,d),lasting=d.lasting,wit=input.mind.wit,walk=d.walk,interrupt=d.interrupt,
-            ordered=d.ordered,slot=d.slot,backstab=d.backstab,opening=d.opening,ready=d.ready,
+            ordered=d.ordered,slot=d.slot,ammo=d.ammo,backstab=d.backstab,opening=d.opening,ready=d.ready,
             calm=d.ready and d.calm or nil,fight=fight and {#fight.allies+1,#fight.enemies} or nil,
             insight=d.insight,at=d.at,openerStep=d.openerStep,crisisPlanB=d.crisisPlanB})
         if director then
@@ -2926,6 +3268,7 @@ function M.new(g,options)
             swing=d.kind=='weapon' and d.swing or nil,
             innate=d.kind=='teleport' and d.innate or nil,
             slot=d.kind=='weapon' and d.slot or nil,abilityNum=d.kind=='weapon' and d.abilityNum or nil,
+            ammo=d.ammo,arrow=arrowCheck(d.arrow),
             backstab=d.kind=='weapon' and d.backstab or nil,at=d.kind=='removal' and d.at or nil,
             lands=d.kind=='removal' and d.lands or nil,openerStep=d.openerStep}
     end
@@ -3034,7 +3377,7 @@ function M.new(g,options)
                         input.pained=pain(sprite,frame,input.zones or {},input.mind,tick)
                         stopView(input,id)
                         input.slots=choice.slotShare(input)
-                        local d,why,options,rejected=choice.decide(input)
+                        local d,why,options,rejected=M.quiverDecision(input)
                         if d and type(d.interrupt)=='number' and d.interrupt>0 and
                             d.kind~='wait' and d.kind~='position' and d.kind~='kite' and
                             (d.kind~='weapon' or d.target~=activeTargetId) then
@@ -3217,6 +3560,7 @@ function M.new(g,options)
             local going=alive and tick-s.tick<M.strikeTicks and
                 (M.ATTACKS[sprite.m_curAction.m_actionID] or tick-s.tick<M.roundTicks)
             if s.weapon then
+                if going and s.arrow and not w2.arrowReady(sprite,target,seen,s.arrow,tick) then going=false end
                 -- A melee target that ran off, or that the creature cannot get to, ends the attack as
                 -- well (M.outrun, M.stuck); one it cannot get to it leaves alone for a while.
                 local at={x=sprite.m_pos.x,y=sprite.m_pos.y}
@@ -3286,6 +3630,10 @@ function M.new(g,options)
         -- protection or buff for when the foes out of play it guards are back (the search's
         -- returning), else a thief's hide or the search.
         local unseen=#frame.enemies==0
+        local ownOrder=orderBook[text(sprite.m_resref:get())]
+        local first=ownOrder and ownOrder.opener and ownOrder.opener[1]
+        local fresh=not openings[id] or openings[id].next==1
+        local vanished=fresh and opener.vanished(sprite,frame,tick,first)
         local returning
         if unseen then
             local d=flee(sprite,id,tick,family)
@@ -3296,7 +3644,7 @@ function M.new(g,options)
                 if not frame then return decline('no-frame') end
             end
             returning=seeker:returning(frame,tick,mindFor(sprite,family),orderBook[text(sprite.m_resref:get())])
-            if not returning and not M.ailing(frame) then
+            if not vanished and not returning and not M.ailing(frame) then
                 local rows,carried=book(sprite)
                 if not rows then failed('book',carried);return nil end
                 return seek(sprite,frame,id,tick,family,rows,carried,mindFor(sprite,family))
@@ -3324,10 +3672,13 @@ function M.new(g,options)
         local mine,missed=recall(id,tick)
         local input={tick=tick,family=family,frame=frame,spells=rows,items=carried,lastDefence=lastDefence[id],
             plan=plan,memory=mine,missedAt=missed,mind=mindFor(sprite,family),rng=rng,
-            creatures=summoned(rows),orders=orderBook[text(sprite.m_resref:get())],
+            creatures=summoned(rows),orders=ownOrder,
             teleports=search.teleports(rows),jumped=seeker:jumped(id),kited=walker:kited(id),tables=(sense.tables(g)),
             returning=returning,fight=fight,blocked=walker:blocked(id,tick)}
-        if not unseen then input.opener=opener.of(id,input.orders,tick) end
+        if not unseen or vanished then
+            input.opener=opener.of(id,input.orders,tick)
+            input.vanished=vanished
+        end
         lore(input)
         w2.populateInput(input,sprite,frame,tick)
         -- The zones in the area, with what they weigh about the caster itself.
@@ -3343,16 +3694,18 @@ function M.new(g,options)
         stopView(input,id)
         -- The share of a spell slot's cost that counts now, kept for the log.
         input.slots=choice.slotShare(input)
-        local d,why,options,rejected=choice.decide(input)
+        local d,why,options,rejected=M.quiverDecision(input)
         -- A step away, a walk behind an enemy or a walk into position with no open spot near its own
         -- is blocked (walker:blocks), and the engine decides again without it. Each such move was a
         -- tactic, so the creature saw tactics in this decision (input.tactical).
         for _=1,3 do
             if not walker:blocks(sprite,d,tick) then break end
             input.blocked,input.tactical=walker:blocked(id,tick),true
-            d,why,options,rejected=choice.decide(input)
+            d,why,options,rejected=M.quiverDecision(input)
         end
-        if unseen and not (d and (M.CARE[d.kind] or d.ready)) then return seek(sprite,frame,id,tick,family,rows,carried,input.mind) end
+        if unseen and not (d and (M.CARE[d.kind] or d.ready or (vanished and d.resref==first.reveal))) then
+            return seek(sprite,frame,id,tick,family,rows,carried,input.mind)
+        end
         lastDetail=rejected
         if not d then
             local top={}
@@ -3439,6 +3792,7 @@ function M.new(g,options)
             if not targeting.alive(seen) or ((seen.sanctuary or 0)>0 and not M.FRIENDLY[decision.kind]) then return 'skipped' end
             if targeting.has(seen.state,UNSEEN) and not (g.EEex_Sprite_GetStat(object,sense.stats.seeInvisible)>0 or
                 g.EEex_Sprite_GetStat(object,sense.stats.trueSight)>0) then return 'skipped' end
+            if decision.arrow and not w2.arrowReady(object,target,seen,decision.arrow,tick) then return 'skipped' end
             name(object,decision.target)
             hp=seen.hp
             apart=targeting.distance({x=object.m_pos.x,y=object.m_pos.y},seen)
@@ -3458,7 +3812,7 @@ function M.new(g,options)
             record({kind='swing',tick=tick,member=object.m_id,item=decision.spell,target=decision.target})
         elseif decision.kind=='weapon' then
             strikes[object.m_id]={caster=object.m_id,item=decision.spell,weapon=true,target=decision.target,hp=hp,tick=tick,
-                known=known,backstab=decision.backstab,melee=decision.melee,walk=decision.walk,apart=apart,reach=reach,
+                known=known,backstab=decision.backstab,melee=decision.melee,walk=decision.walk,apart=apart,reach=reach,arrow=decision.arrow,
                 spot={x=object.m_pos.x,y=object.m_pos.y},still=tick}
             counts.attacks=counts.attacks+1
             if decision.slot then counts.switches=counts.switches+1 end

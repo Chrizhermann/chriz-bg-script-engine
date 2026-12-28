@@ -301,11 +301,11 @@ end
 
 local function buildContingency(casterLevel,difficulty,entries,byResref,orders,area,lookup,cfg)
     if isBlockedByPrep(orders,area,'contingency') then return nil end
-    if type(orders)=='table' and orders.contingency==false then return nil end
+    if type(orders)=='table' and (orders.contingency==false or difficulty<(orders.contingencyFrom or 1)) then return nil end
     if type(orders)=='table' and orders.contingency~=nil then
         local spec=orders.contingency
         local res=type(spec)=='string' and spec or (type(spec)=='table' and spec.spell)
-        local cond=(type(spec)=='table' and spec.condition) or 'emergency'
+        local cond=type(spec)=='table' and ((difficulty==5 and spec.insaneCondition) or spec.condition) or 'emergency'
         local entry=resolveSpell(res,byResref,casterLevel,lookup)
         if entry and (not cfg.defensiveContingenciesOnly or not M.isOffensive(entry.spell)) then
             return {
@@ -422,6 +422,7 @@ local function hasExistingTier(existingInnates,tier)
 end
 
 local function buildTierSequencer(tier,spec,casterLevel,difficulty,entries,byResref,orders,existingInnates,lookup,cfg)
+    if tier=='sequencer' and type(orders)=='table' and difficulty<(orders.sequencerFrom or 1) then return nil end
     if type(orders)=='table' and orders.sequencers==false then return nil end
     local explicit=type(orders)=='table' and type(orders.sequencers)=='table' and orders.sequencers[tier] or nil
     if explicit==false then return nil end

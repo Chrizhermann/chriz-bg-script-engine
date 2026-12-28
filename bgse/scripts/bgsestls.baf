@@ -1,0 +1,25 @@
+// Wait for the assassins' dialogue to turn hostile. Neutral creatures cannot claim a round.
+IF
+  Allegiance(Myself,NEUTRAL)
+  OR(2)
+    Allegiance("Slythe",ENEMY)
+    Allegiance("Krystin",ENEMY)
+THEN
+  RESPONSE #100
+    Enemy()
+END
+
+IF
+  Allegiance(Myself,NEUTRAL)
+THEN
+  RESPONSE #100
+    NoAction()
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  See([GOODCUTOFF])
+THEN
+  RESPONSE #100
+    AttackOneRound(LastSeenBy(Myself))
+END

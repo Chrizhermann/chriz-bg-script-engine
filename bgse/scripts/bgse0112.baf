@@ -1,0 +1,17 @@
+IF
+  Global("Chapter","GLOBAL",7)
+  Global("BGSE_UndercellarStalker","MYAREA",0)
+  Difficulty(HARDEST)
+  OR(2)
+    Exists("Slythe")
+    Exists("Krystin")
+  OR(2)
+    !Dead("Slythe")
+    !Dead("Krystin")
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UndercellarStalker","MYAREA",1)
+    CreateCreature("bgsestlk",[1320.954],0)
+    Continue()
+END

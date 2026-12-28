@@ -1,0 +1,15 @@
+// Keep the warning even if the attacker becomes visible again before the room's next pass.
+IF
+  AreaCheck("%bgse_bg1%0125")
+  GlobalGT("DMWWSarevokFight","GLOBAL",0)
+  Global("backup","LOCALS",1)
+  Dead("galdor")
+  Dead("semaj")
+  AttackedBy([GOODCUTOFF],DEFAULT)
+  !See(LastAttackerOf(Myself))
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_Unseen","LOCALS",1)
+    Continue()
+END

@@ -1,0 +1,12 @@
+// Scale the real quiver while Tam is still neutral, even if he dies before his first turn.
+IF
+  Exists("tam")
+  !Dead("tam")
+  NextTriggerObject("tam")
+  Global("BGSE_STACKS","LOCALS",0)
+  EEex_LuaTrigger("return BGSE_ScaleItems~=nil and BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    ActionOverride("tam",EEex_LuaAction("BGSE_ScaleItems(EEex_GameObject_Get(EEex_LuaAction_Object.m_id))"))
+    Continue()
+END

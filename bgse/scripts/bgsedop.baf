@@ -1,0 +1,7 @@
+// The class-based hook runs first. The claws remain a fallback if it disengages.
+IF
+  See(NearestEnemyOf(Myself))
+THEN
+  RESPONSE #100
+    AttackReevaluate(NearestEnemyOf(Myself),30)
+END

@@ -14,7 +14,7 @@ for resref,o in pairs(encounters.ORDERS) do
     assert(orders.check(o),resref)
     count=count+1
 end
-assert(count==24)
+assert(count==59)
 for _,resref in ipairs({'TARNES','KARLAT','NEIRA','LAMALH','ZEELA','TELKA','MANEIR','MOLKAR','DRAKAR','HALACA','MORVIN'}) do
     local o=encounters.ORDERS[resref]
     assert(o.target=='protagonist' and o.bonus==encounters.LIGHT and not o.always,resref)
@@ -118,6 +118,87 @@ assert(encounters.ARENA_LOCKS.BG0615[1]=='Door0614' and encounters.ARENA_LOCKS.N
 assert(encounters.arenaLocks().BG0615[1]=='Door0614' and encounters.arenaLocks().NEWAREA==nil)
 assert(orders.check({wit='mastermind',witBonus=20,witFrom=4}))
 assert(not orders.check({wit='genius'}) and not orders.check({witBonus=80}) and not orders.check({witFrom=9}))
+
+-- Camp, mine and Iron Throne command roles. The aggressive openings begin on Hard.
+local o=encounters.orders()
+assert(o.TAUGOS.leader and o.ARDENO.deputy and o.TAUGOS.openerFrom==4 and o.TAUGOS.opener[1]=='POTN28')
+local potion={effect={roles={buff={who={self=true}}}},uses=1}
+local camp={frame={self={id=13,guard={}}},opener={steps=o.TAUGOS.opener,next=1},
+    items={{resref='POTN28',abilities={potion}}}}
+local drink=orders.openerStep(camp,{})
+assert(drink.step==1 and drink.option.use and choices.response(drink.option)=='UseItem("POTN28",Myself)')
+camp.opener.next=2
+assert(orders.openerStep(camp,{})==nil)
+camp.opener.next=1
+camp.frame.self.guard.sources={POTN28=true}
+assert(orders.openerStep(camp,{})==nil)
+camp.frame.self.guard.sources=nil
+potion.uses=0
+assert(orders.openerStep(camp,{})==nil)
+camp.items={}
+assert(orders.openerStep(camp,{})==nil)
+assert(o.HAREIS.leader and o.HAREIS.openerFrom==4)
+assert(table.concat(o.HAREIS.opener[1],',')=='SPWI508,SPWI411,SPWI302')
+assert(table.concat(o.HAREIS.sequencers.minor,',')=='SPWI118,SPWI106')
+assert(o.ZHALIM.leader and o.ZHALIM.talkPrep[1]=='buff-potion' and o.ZHALIM.talkFrom==4)
+assert(o.NAAMAN.deputy and o.NAAMAN.openerFrom==4 and table.concat(o.NAAMAN.opener[1],',')=='SPWI302,SPWI312')
+
+local nest=o.CENTEO
+assert(nest.guard and nest.ruthless and nest.talkFrom==4 and nest.openerFrom==4)
+for i,res in ipairs({'SPWI408','SPWI212'}) do
+    assert(nest.talkPrep[i].cast==res and nest.talkPrep[i].spend==res)
+end
+assert(table.concat(nest.opener[1],',')=='SPWI412,SPWI215,SPWI312' and nest.opener[2]=='SPWI215')
+assert(locks.BG5506==nil and locks.BG0125[1]=='DOOR0123' and locks.AR0125[1]=='DOOR0123')
+require('tests.unit.combat_intent.test_dispel_arrow')
+require('tests.unit.combat_intent.test_encounter_mechanics')
+assert(require('tests.unit.combat_intent.test_chapter7_orders'))
+assert(require('tests.unit.combat_intent.test_detonation'))
+assert(require('tests.unit.combat_intent.test_temple'))
+-- BOSS-04 uses only the private bounty hunters and post-change forms.
+assert(not o.OGREMA and not o.DOPPGR and not o.DOPPLE and not o.GORION3)
+local function list(actual,expected) assert(table.concat(actual,',')==expected,expected) end
+for _,prefix in ipairs({'BG','AR'}) do
+    list(locks[prefix..'2626'],'Door2605a,Door2606a,Door2602a,Door2616a,Door2607a,Door2608a')
+    list(locks[prefix..'0112'],'DOOR0225,Door0114,Door0226,Door0224')
+    assert(not locks[prefix..'2600'] and not locks[prefix..'5506'])
+end
+assert(o.BGSEONI1.leader and o.BGSEONI1.prebuffFrom==3 and o.BGSEONI4.deputy and o.BGSEONI5.hide)
+for _,hunter in ipairs({o.BGSEONI1,o.BGSEONI5}) do
+    assert(hunter.target=='protagonist' and hunter.bonus==encounters.LIGHT)
+end
+for i,res in ipairs({'SPWI305','SPWI212'}) do
+    local buff=o.BGSEONI1.prebuff[i]
+    assert(buff.cast==res and buff.spend==res)
+end
+assert(o.BGSEDPE1.leader and o.BGSEDPG1.deputy)
+for name,first in pairs({BGSEONI1='SPWI312,SPWI211',BGSEONI4='SPWI312,SPWI224,SPWI327,SPWI308',
+    BGSEDPE1='SPWI305,SPWI401,SPWI312',BGSEDPG1='SPWI303,SPWI308',BGSEDPT1='SPPR503,SPPR211,SPPR208',
+    SAKUL='SPWI312,SPWI431',CYTHAN='SPWI421,SPWI504,SPWI423,SPWI213',SLYTHE='POTN34,C0AS#P1,SPCL423'}) do
+    assert(o[name].openerFrom==4)
+    list(o[name].opener[1],first)
+end
+assert(o.PRAT.leader and o.SAKUL.deputy and o.PRAT.openerFrom==4 and o.PRAT.opener[1]=='SPWI305')
+list(o.PRAT.prepSkip,'SPWI305')
+list(o.PRAT.opener[2],'SPWI401,SPWI224')
+for _,mage in ipairs({o.PRAT,o.SAKUL}) do assert(mage.scrolls and mage.scrollsFrom==4) end
+local cy=o.CYTHAN
+assert(cy.ruthless and cy.caution==1.8 and cy.talkFrom==4)
+list(cy.sequencers.minor,'SPWI215,SPWI215')
+for i,res in ipairs({'SPWI408','SPWI114','SPWI212','SPWI311','SPWI406'}) do
+    assert(cy.talkPrep[i].cast==res and cy.talkPrep[i].spend==res)
+end
+for _,hunter in ipairs({o.SLYTHE,o.KRYSTI,o.BGSESTLK}) do
+    assert(hunter.guard==false and hunter.call=='silent')
+end
+assert(o.SLYTHE.wit=='clever' and o.KRYSTI.wit=='clever')
+assert(o.SLYTHE.hide and o.SLYTHE.talkFrom==4 and o.SLYTHE.talkPrep[1]=='buff-potion')
+list(o.SLYTHE.opener[2],'C0AS#P1,SPCL423')
+assert(o.KRYSTI.openerFrom==3 and o.KRYSTI.sequencerFrom==4)
+list(o.KRYSTI.opener[1],'SPWI613,SPWI609')
+list(o.KRYSTI.allySpells,'SPWI613')
+list(o.KRYSTI.sequencers.minor,'SPWI215,SPWI224')
+list(o.KRYSTI.sequencers.sequencer,'SPWI312,SPWI224,SPWI412')
 groups=groups+1
 
 return groups

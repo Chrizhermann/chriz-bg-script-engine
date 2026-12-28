@@ -1,0 +1,10 @@
+// The room observes the ritual even while Sarevok is held, silenced or occupied.
+// Never consume the pass that saves the game or moves the party into SoD.
+IF
+  !Dead("Sarevok")
+  EEex_LuaTrigger("return BGSE_Temple~=nil and BGSE~=nil")
+THEN
+  RESPONSE #100
+    EEex_LuaAction("BGSE_Temple(%bgse_four%,%bgse_surge%,%bgse_chosen%,%bgse_execute%,%bgse_yield%,%bgse_wait%,%bgse_scent%)")
+    Continue()
+END

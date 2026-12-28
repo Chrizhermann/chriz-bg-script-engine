@@ -1,0 +1,15 @@
+// Semaj's one entrance on the east flank. His first combat decision is made
+// from the landing point, after Sarevok's conversation has turned him hostile.
+IF
+  AreaCheck("%bgse_bg1%0125")
+  GlobalGT("DMWWSarevokFight","GLOBAL",0)
+  Allegiance(Myself,ENEMY)
+  !StateCheck(Myself,STATE_REALLY_DEAD)
+  Global("BGSE_Arrived","LOCALS",0)
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_Arrived","LOCALS",1)
+    JumpToPoint([824.672])
+    %bgse_arrival%
+END

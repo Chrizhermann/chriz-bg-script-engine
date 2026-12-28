@@ -1,0 +1,36 @@
+// One streak per victim. End this pass here so the shared help script and
+// the victim's own script cannot both count the same swing or area hit.
+IF
+  AreaCheck("%bgse_bg1%0108")
+  %bgse_palace_actor%
+  !Allegiance(Myself,ENEMY)
+  !Global("SarevokBehavior","GLOBAL",3)
+  AttackedBy([PC],DEFAULT)
+  Allegiance(LastAttackerOf(Myself),PC)
+  !StateCheck(LastAttackerOf(Myself),STATE_CONFUSED)
+  !StateCheck(LastAttackerOf(Myself),STATE_CHARMED)
+  Global("BGSE_PalaceFF","LOCALS",1)
+  GlobalTimerNotExpired("BGSE_PalaceFFTime","LOCALS")
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_PalaceFF","LOCALS",2)
+    SetGlobal("SarevokBehavior","GLOBAL",3)
+    Enemy()
+END
+
+IF
+  AreaCheck("%bgse_bg1%0108")
+  %bgse_palace_actor%
+  !Allegiance(Myself,ENEMY)
+  !Global("SarevokBehavior","GLOBAL",3)
+  AttackedBy([PC],DEFAULT)
+  Allegiance(LastAttackerOf(Myself),PC)
+  !StateCheck(LastAttackerOf(Myself),STATE_CONFUSED)
+  !StateCheck(LastAttackerOf(Myself),STATE_CHARMED)
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_PalaceFF","LOCALS",1)
+    SetGlobalTimer("BGSE_PalaceFFTime","LOCALS",6)
+END

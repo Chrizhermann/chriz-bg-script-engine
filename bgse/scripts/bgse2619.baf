@@ -1,0 +1,31 @@
+// Claim the early-death branch before the area's original change blocks can run.
+// The shared signal reaches only the surviving disguises, never the four western guards.
+IF
+  Global("K#DOPPLEGANGER_CHANGE","MYAREA",0)
+  OR(3)
+    Dead("ELMINS4")
+    Dead("GORION3")
+    Dead("TETHTO3")
+THEN
+  RESPONSE #100
+    SetGlobal("K#DOPPLEGANGER_CHANGE","MYAREA",1)
+    SetGlobal("BGSE_CatacombLure","MYAREA",2)
+END
+
+IF
+  Global("BGSE_CatacombLure","MYAREA",1)
+  NearLocation("ELMINS4",595,1135,12)
+  NearLocation("GORION3",595,1135,12)
+  NearLocation("TETHTO3",595,1135,12)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_CatacombLure","MYAREA",2)
+END
+
+IF
+  Global("BGSE_CatacombLure","MYAREA",1)
+  GlobalTimerExpired("BGSE_CatacombLureT","MYAREA")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_CatacombLure","MYAREA",2)
+END

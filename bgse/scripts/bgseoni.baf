@@ -1,0 +1,35 @@
+// All five carry this script. A first strike against any of them breaks the truce for the band.
+IF
+  Global("BGSE_MahrokHostile","MYAREA",0)
+  OR(2)
+    AttackedBy([GOODCUTOFF],DEFAULT)
+    Die()
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_MahrokHostile","MYAREA",1)
+    ActionOverride("bgse_mahrok",Enemy())
+    ActionOverride("bgse_oniberz1",Enemy())
+    ActionOverride("bgse_oniberz2",Enemy())
+    ActionOverride("bgse_onimage",Enemy())
+    ActionOverride("bgse_onithief",Enemy())
+END
+
+IF
+  Allegiance(Myself,NEUTRAL)
+  OR(2)
+    Global("BGSE_MahrokHostile","MYAREA",1)
+    Allegiance("bgse_mahrok",ENEMY)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_MahrokHostile","MYAREA",1)
+    Enemy()
+END
+
+// The class-based hook takes over on hostility. Keep an attack if the engine is switched off mid-fight.
+IF
+  Allegiance(Myself,ENEMY)
+  See(NearestEnemyOf(Myself))
+THEN
+  RESPONSE #100
+    AttackReevaluate(NearestEnemyOf(Myself),30)
+END

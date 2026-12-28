@@ -1,0 +1,25 @@
+// Intercept only the return to Candlekeep. The original ambush remains below for a disabled engine.
+IF
+  Global("Chapter","GLOBAL",6)
+  !Global("DMWWOgreAmbush","GLOBAL",1)
+  EEex_LuaTrigger("return BGSE~=nil and BGSE.gate~=nil and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("DMWWOgreAmbush","GLOBAL",1)
+    StartCutSceneMode()
+    FadeToColor([1.0],0)
+    CreateCreature("bgseoni1",[4860.3374],8)
+    CreateCreature("bgseoni2",[4743.2930],15)
+    CreateCreature("bgseoni3",[5044.3060],4)
+    CreateCreature("bgseoni4",[4933.2925],2)
+    CreateCreature("bgseoni5",[4602.3194],12)
+    ActionOverride(Player1,JumpToPoint([4779.3077]))
+    ActionOverride(Player2,JumpToPoint([4777.3128]))
+    ActionOverride(Player3,JumpToPoint([4875.3140]))
+    ActionOverride(Player4,JumpToPoint([4849.3194]))
+    ActionOverride(Player5,JumpToPoint([4890.3218]))
+    ActionOverride(Player6,JumpToPoint([4936.3174]))
+    FadeFromColor([20.0],0)
+    EndCutSceneMode()
+    ActionOverride("bgse_mahrok",StartDialogNoSet(Player1))
+END

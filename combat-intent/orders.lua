@@ -34,6 +34,12 @@
 --
 -- ruthless=true allows area offensive, debuff and removal spells even when allies stand in the blast
 -- area; foes charmed by the caster's side and the caster itself are still protected.
+-- allySpells adds creature-targeted buffs the caster may share. caution sets its risk weighting.
+-- scrolls allows offensive scrolls from scrollsFrom (default Hard). sequencerFrom gates the
+-- Spell Sequencer tier alone. stacks gives each named item one count per difficulty at encounter
+-- start, from Easiest to Insane. Each name addresses the first such stack in engine slot order.
+-- priorWit sets the tier from Core through the difficulty before witFrom. contingencyFrom
+-- gates just the contingency. insaneCondition changes its trigger on Insane.
 --
 -- leave=true lets the creature leave the fight for good as its SCS script has it (its vanishing exit
 -- when badly hurt, bgse/lib/hook.tpa); by default the engine keeps it in the fight (Christopher,
@@ -46,7 +52,8 @@
 --
 -- talkPrep says what a talk-on-sight creature adds to its preparation before it speaks
 -- (combat-intent/talk.lua), from the game's difficulty talkFrom (1 to 5, default 1) up: a spell it has
--- ready, cast at once, {cast=spell or a copy of it, spend=spell}, which spends that spell; or
+-- ready, cast at once, {cast=spell or a copy of it, spend=spell, from=optional difficulty},
+-- which spends that spell; or
 -- 'buff-potion', its best potion that strengthens or protects it. prebuff adds the same at once when
 -- the creature's fight begins in sight of an enemy, from prebuffFrom (1 to 5, default 1) up
 -- (Christopher, 2026-11-12: Zeela's skeletons and AoE buff, Venkt's long Armor inside Tazok's tent).
@@ -56,13 +63,18 @@
 -- order, each a spell or item (its file), a list of them (the best counts), or {watch=seconds}, a
 -- moment's wait while the creature is invisible. At each decision the first step left with a choice
 -- worth making (allowed, and worth more than it costs) is taken, and the steps before it are passed
--- over; a step not worth making now waits. The adapter keeps which step comes next (input.opener), for
+-- over; a step not worth making now waits. Explicit Fortitude orders also allow the unscored
+-- Constitution bonus described below. The adapter keeps which step comes next (input.opener), for
 -- at most openerSeconds from the creature's first decision in sight of an enemy.
+-- A {reveal,dispel,from} step answers signs of invisibility or heavy protections first.
+-- meleeAbility saves an innate (or a choice of innates) for close combat from Core. battleBelt lets Sarevok
+-- replenish lost Haste and answer spell threats after the opener ends.
 --
 -- companion names the creature that comes with this one when its cutscene asks (Christopher, 2026-11-04,
 -- for Greywolf's archer): {weak=file, strong=file, strongFrom=difficulty 1 to 5}, the strong one from that
 -- difficulty up, the weak one below (adapters/eeex/choice.lua, api:companion).
 local targeting=require('combat-intent.targeting')
+local threat=require('combat-intent.threat')
 local M={}
 M.bonus=1
 -- How long an opener holds, in seconds from the creature's first decision with an enemy in sight, and
@@ -81,25 +93,38 @@ local function selector(v)
     return w=='protagonist' or w:match('^player[1-6]$')~=nil or (#v<=8 and v:match('^[%w#_%-]+$')~=nil)
 end
 local function resref(v) return type(v)=='string' and #v>0 and #v<=8 and v:match('^[%w#_%-]+$')~=nil end
+local function level(v) return number(v) and v>=1 and v<=5 and v==math.floor(v) end
 -- One thing a talk-on-sight creature adds before it speaks (talkPrep).
 local function extra(v)
     if v=='buff-potion' then return true end
     if type(v)~='table' then return false end
-    for k in pairs(v) do if k~='cast' and k~='spend' then return false end end
-    return resref(v.cast) and resref(v.spend)
+    for k in pairs(v) do if k~='cast' and k~='spend' and k~='from' then return false end end
+    return resref(v.cast) and resref(v.spend) and (v.from==nil or level(v.from))
 end
-local function level(v) return number(v) and v>=1 and v<=5 and v==math.floor(v) end
 local CONDITIONS={seen=true,hp75=true,hp50=true,emergency=true,['ward-broken']=true}
 local function validSpellList(v,minN,maxN)
     if type(v)~='table' or #v<minN or #v>maxN then return false end
-    for i,s in pairs(v) do if type(i)~='number' or not resref(s) then return false end end
+    for i=1,#v do if not resref(v[i]) then return false end end
+    for i in pairs(v) do if not number(i) or i%1~=0 or i<1 or i>#v then return false end end
+    return true
+end
+local function validStacks(v)
+    if type(v)~='table' or next(v)==nil then return false end
+    for item,counts in pairs(v) do
+        if not resref(item) or type(counts)~='table' then return false end
+        for i in pairs(counts) do if not level(i) then return false end end
+        for i=1,5 do
+            local n=counts[i]
+            if not number(n) or n%1~=0 or n<0 or n>65535 then return false end
+        end
+    end
     return true
 end
 local function validContingency(v)
     if v==false or resref(v) then return true end
     if type(v)~='table' or not resref(v.spell) then return false end
     for f,val in pairs(v) do
-        if f=='condition' then if not CONDITIONS[val] then return false end
+        if f=='condition' or f=='insaneCondition' then if not CONDITIONS[val] then return false end
         elseif f~='spell' then return false end
     end
     return true
@@ -132,6 +157,10 @@ local function step(v)
         for k in pairs(v) do if k~='watch' then return false end end
         return number(v.watch) and v.watch>0 and v.watch<=M.watchLimit
     end
+    if v.reveal~=nil then
+        for k in pairs(v) do if k~='reveal' and k~='dispel' and k~='from' then return false end end
+        return resref(v.reveal) and resref(v.dispel) and level(v.from)
+    end
     if #v==0 then return false end
     for i,s in pairs(v) do if type(i)~='number' or not resref(s) then return false end end
     return true
@@ -149,8 +178,16 @@ function M.check(o)
         elseif k=='always' then
             if type(v)~='boolean' then return false,'always' end
         elseif k=='guard' or k=='hide' or k=='prep' or k=='doors' or k=='leave' or k=='ruthless' or
-            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' then
+            k=='leader' or k=='deputy' or k=='peel' or k=='rally' or k=='planB' or k=='scrolls' or k=='battleBelt' then
             if type(v)~='boolean' then return false,k end
+        elseif k=='meleeAbility' then
+            if not resref(v) and not validSpellList(v,1,math.huge) then return false,k end
+        elseif k=='allySpells' then
+            if not validSpellList(v,1,math.huge) then return false,k end
+        elseif k=='caution' then
+            if not number(v) or v<0.1 or v>5 then return false,k end
+        elseif k=='stacks' then
+            if not validStacks(v) then return false,k end
         elseif k=='reflex' then
             if v~='none' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
         elseif k=='await' then
@@ -175,9 +212,10 @@ function M.check(o)
         elseif k=='opener' then
             if type(v)~='table' or #v==0 then return false,k end
             for i,s in pairs(v) do if type(i)~='number' or not step(s) then return false,k end end
-        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' then
+        elseif k=='talkFrom' or k=='openerFrom' or k=='prebuffFrom' or k=='witFrom' or
+            k=='scrollsFrom' or k=='sequencerFrom' or k=='contingencyFrom' then
             if not level(v) then return false,k end
-        elseif k=='wit' then
+        elseif k=='wit' or k=='priorWit' then
             if v~='dull' and v~='normal' and v~='clever' and v~='mastermind' then return false,k end
         elseif k=='witBonus' then
             if not number(v) or v<-50 or v>50 then return false,k end
@@ -275,12 +313,163 @@ function M.keep(input,options,swings)
 end
 
 local UNSEEN=targeting.STATE.invisible+targeting.STATE.improvedInvisible
+-- A spell may account for many effects. Count distinct visible, removable sources,
+-- never the effects in a single protection. A lone ward does not delay Haste.
+local function counter(input,step)
+    if (input.difficulty or 3)<step.from then return end
+    if input.vanished then return step.reveal end
+    local heavy=false
+    for _,e in ipairs(input.frame.enemies) do
+        if targeting.alive(e) then
+            if targeting.has(e.state,UNSEEN) then return step.reveal end
+            local first
+            for _,w in ipairs(e.wards or {}) do
+                if w.dispellable and not w.equipped and w.source and w.source~='' and
+                    w.roles and (w.roles.protection or w.roles.buff) then
+                    if first and first~=w.source then heavy=true end
+                    first=w.source
+                end
+            end
+        end
+    end
+    if heavy then return step.dispel end
+end
+
+function M.witAt(own,difficulty)
+    if not own then return end
+    if own.priorWit and (difficulty or 3)>=3 and (difficulty or 3)<(own.witFrom or 1) then
+        return own.priorWit,3
+    end
+    return own.wit,own.witFrom
+end
+
+local function active(self,res)
+    local guard=self.guard or {}
+    return (guard.sources and guard.sources[res]) or (guard.recast and guard.recast[res])
+end
+
+-- These are ordinary SpellRES / SpellPointRES and UseItem actions. A reveal or a kit
+-- ability may be unpriced by defence, yet still be a legal, interruptible opening move.
+local function readySelf(input,res)
+    local self=input.frame.self
+    if self.guard==false or active(self,res) then return end
+    for _,row in ipairs(input.spells or {}) do
+        local spell=row.spell
+        if row.resref==res and row.usable and (row.ready or 0)>0 and spell and
+            (spell.target=='self' or (spell.target=='point' and spell.roles.buff and
+                spell.area and spell.area.filter=='allies')) then
+            local at=spell.target=='point' and {x=self.x,y=self.y} or nil
+            return {resref=res,kind='defence',mode=at and 'point' or 'self',self=not at,point=at,
+                hits={self.id},worth=0,cost=0,score=0,speed=spell.speed or 0,slack=0}
+        end
+    end
+end
+
+local function drink(input,res)
+    local self=input.frame.self
+    if self.guard==false or active(self,res) then return end
+    for _,it in ipairs(input.items or {}) do
+        local a=it.abilities and it.abilities[1]
+        if it.resref==res and a and (a.uses==nil or a.uses>0) and a.effect and a.effect.target=='self' then
+            return {resref=res,kind='defence',mode='self',self=true,use=true,
+                hits={self.id},worth=0,cost=0,score=0,speed=0,slack=0}
+        end
+    end
+end
+
+local function hasted(self)
+    local guard=self.guard or {}
+    local buff=guard.roles and guard.roles.buff
+    return targeting.has(self.state,targeting.STATE.hasted) or (guard.kinds and guard.kinds.haste)
+        or (buff and buff.kinds and buff.kinds.haste)
+end
+
+local function canHaste(self)
+    local roles=self.guard and self.guard.roles
+    local immune=roles and roles.protection and roles.protection.immuneBy
+    return not hasted(self) and not active(self,'POTN45') and not (immune and immune.opcodes and immune.opcodes[16])
+end
+
+-- Freedom removes Haste and can block a fresh oil. Save it for an actual movement
+-- impairment and hold the oils back from the regular ranking while they would be wasted.
+function M.beltItems(input)
+    local self=input.frame.self
+    local items={}
+    for _,it in ipairs(input.items) do
+        if it.resref=='POTN14' then
+            if canHaste(self) then items[#items+1]=it end
+        elseif it.resref~='POTN45' or self.rooted or targeting.has(self.state,targeting.STATE.slowed) then
+            items[#items+1]=it
+        end
+    end
+    return items
+end
+
+-- Save Kai and Enrage for contact. An active copy is never renewed on top of itself.
+function M.meleeAbility(own,res)
+    if type(own.meleeAbility)~='table' then return res==own.meleeAbility end
+    for _,ability in ipairs(own.meleeAbility) do if ability==res then return true end end
+    return false
+end
+function M.inMelee(frame)
+    for _,e in ipairs(frame.enemies) do
+        if targeting.alive(e) and (e.sanctuary or 0)<=0 and targeting.distance(frame.self,e)<=threat.reach then
+            return true
+        end
+    end
+    return false
+end
+
+-- Reassess the belt after every aura, including long after the opener has expired.
+-- Give critical healing room to win the normal ranking.
+local function belt(input,options)
+    local self=input.frame.self
+    if #input.frame.enemies==0 then return end
+    if targeting.health(self)<=0.25 then
+        for _,c in ipairs(options) do if c.kind=='heal' and c.score>0 then return end end
+    end
+    if canHaste(self) then
+        local oil=drink(input,'POTN14')
+        if oil then return oil end
+    end
+    if active(self,'POTN34') or active(self,'POTN35') then return end
+    for _,e in ipairs(input.frame.enemies) do
+        if targeting.alive(e) and (e.cast or targeting.casting(e)) then
+            return drink(input,'POTN35') or drink(input,'POTN34')
+        end
+    end
+end
+
+-- Taurgosz's explicit Fortitude opener. The defence ranking prices damage prevented and
+-- damage dealt, so a Constitution-only potion never gets an option. Use the carried charge
+-- through the usual item action, at the usual opener step after the aura and escape checks.
+local function fortitude(input,self)
+    if not self or self.guard==false then return end
+    local guard=self.guard or {}
+    if (guard.sources and guard.sources.POTN28) or (guard.recast and guard.recast.POTN28) then return end
+    for _,it in ipairs(input.items or {}) do
+        if it.resref=='POTN28' then
+            local a=it.abilities and it.abilities[1]
+            local buff=a and a.effect and a.effect.roles and a.effect.roles.buff
+            if buff and buff.who and buff.who.self and (a.uses==nil or a.uses>0) then
+                return {resref=it.resref,kind='defence',mode='self',self=true,use=true,
+                    hits={self.id},worth=0,cost=0,score=0,speed=0,slack=0}
+            end
+        end
+    end
+end
 -- The step of the creature's opener to take now (input.opener: {steps, next, the number of the step
 -- left first}): {option=the best of options a spell or item step offers that is worth more than it
 -- costs, step=its number}, or {watch=seconds, step=its number} while the creature is invisible
 -- (input.frame.self.state); the first step from next on that offers one. Nil when none does.
 function M.openerStep(input,options)
     local o=type(input)=='table' and input.opener or nil
+    local own=type(input)=='table' and input.orders or nil
+    if own and own.battleBelt then
+        local potion=belt(input,options)
+        if potion then return {option=potion,step=o and potion.resref=='POTN14' and 1 or nil} end
+        return nil
+    end
     if type(o)~='table' or type(o.steps)~='table' then return nil end
     local self=type(input.frame)=='table' and type(input.frame.self)=='table' and input.frame.self or nil
     local hidden=self~=nil and targeting.has(self.state,UNSEEN)
@@ -289,13 +478,29 @@ function M.openerStep(input,options)
         if type(s)=='table' and s.watch~=nil then
             if hidden and number(s.watch) and s.watch>0 then return {watch=s.watch,step=k} end
         else
+            local conditional=type(s)=='table' and s.reveal
+            if conditional then s=counter(input,s) end
             local names={}
-            for _,r in ipairs(type(s)=='table' and s or {s}) do if type(r)=='string' then names[r:upper()]=true end end
+            local melee
+            for _,r in ipairs(type(s)=='table' and s or {s}) do
+                if type(r)=='string' then
+                    names[r:upper()]=true
+                    if own and own.meleeAbility and M.meleeAbility(own,r) then
+                        if not M.inMelee(input.frame) then return nil end
+                        melee=melee or readySelf(input,r)
+                    end
+                end
+            end
             local best
             for _,c in ipairs(type(options)=='table' and options or {}) do
                 if type(c)=='table' and type(c.resref)=='string' and names[c.resref:upper()] and number(c.score) and
                     c.score>0 and (not best or c.score>best.score) then best=c end
             end
+            if not best and s=='POTN28' then best=fortitude(input,self) end
+            if not best and conditional and s==conditional then best=readySelf(input,s) end
+            if not best then best=melee end
+            if not best and own and s=='SPWI305' and not hasted(self) then best=readySelf(input,s) end
+            if not best and own and (s=='POTN09' or (s=='POTN14' and canHaste(self))) then best=drink(input,s) end
             if best then return {option=best,step=k} end
         end
     end

@@ -9,6 +9,11 @@ local M={}
 -- preference, not "always"): an attack on the protagonist counts this much more.
 M.LIGHT=0.25
 
+local dukes={target={'BELT','LIIA'},bonus=M.LIGHT}
+local harmony={{cast='SPPR406',spend='SPPR406',from=4},{cast='SPPR108',spend='SPPR108',from=4},
+    {cast='SPPR601',spend='SPPR601',from=5}}
+local rage={'C0BER#00','SPCL321'}
+
 -- Orders by creature file, the resref in capitals.
 M.ORDERS={
     -- Tarnesh, Friendly Arm Inn: hired to kill the protagonist (2026-11-03).
@@ -57,9 +62,15 @@ M.ORDERS={
     -- expects an attack, so Venkt holds back SCS's short combat prebuffs and wears only his long Armor
     -- (SPWI102); when the outdoor camp alarm brings him out into BG1900 two rounds in, he steps out fully
     -- prepared. From Hard he opens with Remove Magic or Monster Summoning I; Britik guards the tent post.
+    TAUGOS={leader=true,opener={'POTN28'},openerFrom=4},
+    ARDENO={deputy=true},
     VENKT={noPrepIn={'BG1901','AR1901'},prebuff={{cast='SPWI102',spend='SPWI102'}},prebuffFrom=2,
         opener={{'SPWI302','SPWI309'}},openerFrom=4},
     BRITIK={guard=true},
+    -- Centeol holds her nest. Her spiders can fight inside her Web.
+    CENTEO={guard=true,ruthless=true,
+        talkPrep={{cast='SPWI408',spend='SPWI408'},{cast='SPWI212',spend='SPWI212'}},talkFrom=4,
+        opener={{'SPWI412','SPWI215','SPWI312'},'SPWI215'},openerFrom=4},
     -- Drasus, Genthore, Kysus & Rezdan, Cloakwood Mine entrance (BOSS-02, 2026-11-12): full Iron Throne
     -- guard prebuffs stay. From Hard, Drasus drinks his battle potion before speaking (BGSEDRAS), Genthore
     -- drinks his Oil of Speed on round 1, Rezdan opens with Chaos or Glitterdust, and Kysus opens with
@@ -69,6 +80,9 @@ M.ORDERS={
     GENTHO={opener={'POTN14'},openerFrom=4},
     REZDAN={opener={{'SPWI508','SPWI224'}},openerFrom=4},
     KYSUS={opener={{'SPWI302','SPWI312','SPWI504'},'DW#MS0'},openerFrom=4},
+    -- Hareishan leads the mine guards and prepares Chromatic Orb and Blindness together.
+    HAREIS={leader=true,opener={{'SPWI508','SPWI411','SPWI302'}},openerFrom=4,
+        sequencers={minor={'SPWI118','SPWI106'}}},
     -- Natasha, Cloakwood Mines L3 (BOSS-03, 2026-11-13): ruthless Invoker who fires AoE spells even when
     -- prison guards stand in the blast, backed by a twin Snilloc's Snowball Swarm Minor Sequencer.
     NATASH={ruthless=true,sequencers={minor={'SPWI204','SPWI204'}}},
@@ -80,14 +94,72 @@ M.ORDERS={
     DAVAEO={prebuff={{cast='BGSE516P',spend='SPWI516'}},prebuffFrom=4},
     -- Iron Throne top floor, Baldur's Gate (BOSS-03, 2026-11-13): from Core, Alai hastes the team and Diyab
     -- lays down Protection from Evil 10' Radius and Defensive Harmony.
+    ZHALIM={leader=true,talkPrep={'buff-potion'},talkFrom=4},
+    NAAMAN={deputy=true,opener={{'SPWI302','SPWI312'}},openerFrom=4},
     ALAI={talkPrep={{cast='SPWI305',spend='SPWI305'}},talkFrom=3,
         prebuff={{cast='SPWI305',spend='SPWI305'}},prebuffFrom=3},
     DIYAB={talkPrep={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},talkFrom=3,
         prebuff={{cast='SPPR408',spend='SPPR408'},{cast='SPPR406',spend='SPPR406'}},prebuffFrom=3},
+    -- Candlekeep on the return journey. The ordinary Ogre Mages elsewhere keep their own orders.
+    BGSEONI1={leader=true,target='protagonist',bonus=M.LIGHT,
+        prebuff={{cast='SPWI305',spend='SPWI305'},{cast='SPWI212',spend='SPWI212'}},prebuffFrom=3,
+        opener={{'SPWI312','SPWI211'}},openerFrom=4},
+    BGSEONI4={deputy=true,opener={{'SPWI312','SPWI224','SPWI327','SPWI308'}},openerFrom=4},
+    BGSEONI5={hide=true,target='protagonist',bonus=M.LIGHT},
+    -- Only the three combat forms after Replace Self.
+    BGSEDPE1={leader=true,opener={{'SPWI305','SPWI401','SPWI312'}},openerFrom=4},
+    BGSEDPG1={deputy=true,opener={{'SPWI303','SPWI308'}},openerFrom=4},
+    BGSEDPT1={opener={{'SPPR503','SPPR211','SPPR208'}},openerFrom=4},
+    -- Escape caves. Prat spends a real combat round hasting the archers.
+    PRAT={leader=true,prepSkip={'SPWI305'},opener={'SPWI305',{'SPWI401','SPWI224'}},openerFrom=4,
+        scrolls=true,scrollsFrom=4},
+    SAKUL={deputy=true,opener={{'SPWI312','SPWI431'}},openerFrom=4,scrolls=true,scrollsFrom=4},
+    TAM={stacks={AROW07={0,0,0,1,2}}},
+    -- Cythandria can cast through her own stone golems.
+    CYTHAN={ruthless=true,caution=1.8,sequencers={minor={'SPWI215','SPWI215'}},
+        talkPrep={{cast='SPWI408',spend='SPWI408'},{cast='SPWI114',spend='SPWI114'},
+            {cast='SPWI212',spend='SPWI212'},{cast='SPWI311',spend='SPWI311'},
+            {cast='SPWI406',spend='SPWI406'}},talkFrom=4,
+        opener={{'SPWI421','SPWI504','SPWI423','SPWI213'}},openerFrom=4},
+    -- Undercellar. Hunt together without calling the bystanders into the fight.
+    SLYTHE={wit='clever',guard=false,call='silent',hide=true,talkPrep={'buff-potion'},talkFrom=4,
+        opener={{'POTN34','C0AS#P1','SPCL423'},{'C0AS#P1','SPCL423'}},openerFrom=4},
+    KRYSTI={wit='clever',guard=false,call='silent',allySpells={'SPWI613'},
+        contingency={spell='SPWI611',condition='emergency'},
+        sequencers={minor={'SPWI215','SPWI224'},sequencer={'SPWI312','SPWI224','SPWI412'}},sequencerFrom=4,
+        opener={{'SPWI613','SPWI609'}},openerFrom=3},
+    BGSESTLK={guard=false,call='silent'},
+    -- Coronation. Only the three swordsmen hunt the dukes. Anyone in the way is fair game.
+    ['DW#HDP7']=dukes,['DW#HDP71']=dukes,['DW#HDP72']=dukes,
+    GDOPP7=dukes,GDOPP71=dukes,GDOPP72=dukes,
+    -- Undercity. Shaldrissa spends a live round on Haste, even on Insane. Her optional
+    -- counter takes a round of its own. Summon the servant on contact, on Wudei's combat side.
+    RAHVIN={leader=true,stacks={AROW07={0,0,1,1,2}}},
+    CARSTO={stacks={AROW06={0,0,0,2,2}}},
+    SHALDR={deputy=true,prepSkip={'SPWI305'},
+        contingency={spell='SPWI408',condition='ward-broken'},contingencyFrom=4,
+        sequencers={minor={'SPWI224','SPWI211'}},
+        opener={{reveal='SPWI609',dispel='SPWI302',from=4},'SPWI305','BGSE#MS'}},
+    WUDEI={deputy=true,prepSkip={'SPPR406','SPPR108','SPPR601'},prebuff=harmony,prebuffFrom=4},
+    HASEO={opener={'POTN09','SPCL144'},openerFrom=4,meleeAbility='SPCL144'},
+    -- Temple of Bhaal. The belt and quivers are real inventory, scaled once per sprite.
+    SAREVO={leader=true,wit='mastermind',witFrom=5,priorWit='clever',battleBelt=true,
+        opener={'POTN14'},openerFrom=3,
+        stacks={POTN14={0,0,2,3,5},POTN41={0,0,1,1,2},POTN45={0,0,1,1,1},
+            POTN34={0,0,1,1,1},POTN35={0,0,0,1,1},POTN52={2,2,3,4,5}}},
+    GALDOR={deputy=true,contingency=false,sequencers={minor={'SPWI212','SPWI201'}},
+        opener={{'SPWI305','SPWI302','SPWI508'}},openerFrom=3,
+        stacks={AROW07={0,0,1,2,2},POTN11={0,0,0,1,1},POTN34={0,0,0,1,1}}},
+    SEMAJ={deputy=true,contingency={spell='SPWI408',condition='hp50',insaneCondition='ward-broken'},
+        contingencyFrom=4,sequencers={minor={'SPWI215','SPWI224'}},scrolls=true,scrollsFrom=4,
+        opener={'BGSE#MS',{'SPWI624','SPWI504','SPWI423'}},openerFrom=4,
+        stacks={POTN11={0,0,0,1,1},SCRL2G={0,0,0,1,1},SCRL5I={0,0,0,0,1}}},
+    TAZOK2={opener={'POTN14',rage},openerFrom=4,meleeAbility=rage,stacks={POTN14={0,0,1,2,2}}},
+    ['DW#DIARM']={stacks={AROW07={0,0,1,2,2},POTN14={0,0,1,2,2},POTN11={0,0,0,1,1}}},
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
--- plus standalone BG:EE AR5405/AR1803/AR0615/AR2101). String entries match travel triggers
+-- plus non-colliding standalone BG:EE aliases). String entries match travel triggers
 -- (type 2); {name=..., type=1} entries match explicit script portals (e.g. Watcher's Keep / Odamaron).
 M.ARENA_LOCKS={
     -- BG1 (EET BG* + non-colliding standalone BG:EE aliases)
@@ -100,14 +172,18 @@ M.ARENA_LOCKS={
     AR1803={'Door1802','Door1801'},
     BG0615={'Door0614','Door0621'},
     AR0615={'Door0614','Door0621'},
+    BG2626={'Door2605a','Door2606a','Door2602a','Door2616a','Door2607a','Door2608a'},
+    AR2626={'Door2605a','Door2606a','Door2602a','Door2616a','Door2607a','Door2608a'},
+    BG0112={'DOOR0225','Door0114','Door0226','Door0224'},
+    AR0112={'DOOR0225','Door0114','Door0226','Door0224'},
     BG1009={'DOOR1008','DOOR1010'},
     BG1010={'DOOR1008','DOOR1009'},
     BG1504={'DOOR1503'},
     BG0506={'DOOR0514'},
     BG0516={'DOOR0514'},
     BG1002={'DOOR1003'},
-    BG5506={'DOOR2619','DOOR2626'},
     BG0125={'DOOR0123'},
+    AR0125={'DOOR0123'},
     BG0108={'DOOR0200','DOOR0109A','DOOR0109B','DOOR0111'},
     -- Siege of Dragonspear (excludes mass battles BD2000/BD3000/BD4000/BD4300)
     BD1200={'TRANBD1100'},
