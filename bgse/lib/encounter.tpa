@@ -1729,7 +1729,7 @@ END
 // A complete arcane book owns the known list too, including unmemorized spells
 // and levels above the new cap. Collect names before WeiDU moves the tables.
 DEFINE_PATCH_FUNCTION bgse_chapter7_wizard
-  INT_VAR level = 0 fighter = 0 kit = 0 xp = 0 bonus = 0
+  INT_VAR level = 0 fighter = 0 kit = 0 xp = 0 bonus = 0 clear_minor = 0
   STR_VAR cre = ~~ book = ~~
 BEGIN
   WRITE_BYTE 0x273 ((fighter > 0) ? 7 : 1)
@@ -1738,14 +1738,29 @@ BEGIN
   WRITE_BYTE 0x236 1
   WRITE_LONG 0x244 (kit BLSL 16)
   PATCH_IF xp > 0 BEGIN WRITE_LONG 0x18 xp END
-  CLEAR_ARRAY arcane
+  LPF bgse_rebuild_book INT_VAR clear_minor = clear_minor STR_VAR cre = EVAL ~%cre%~ book = EVAL ~%book%~ END
+  // The game recomputes slots from class, level and specialization. Supply only
+  // the extra slots needed by the designed book (bit 0 = first level).
+  LPF DELETE_EFFECT INT_VAR match_opcode = 42 silent = 1 END
+  PATCH_IF bonus > 0 BEGIN
+    LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 1 parameter2 = bonus END
+  END
+END
+
+// Own the whole chosen list, including empty upper levels. The Thayans and
+// Kahrk also replace every SCS minor sequencer, including known-only copies.
+DEFINE_PATCH_FUNCTION bgse_rebuild_book
+  INT_VAR kind = 1 clear_minor = 0
+  STR_VAR cre = ~~ book = ~~
+BEGIN
+  CLEAR_ARRAY forget
   READ_LONG 0x2a0 known
   READ_LONG 0x2a4 count
   FOR (i = 0; i < count; ++i) BEGIN
     SET at = known + 12 * i
-    PATCH_IF SHORT_AT (at + 10) = 1 BEGIN
-      READ_ASCII at spell (8) NULL
-      SET $arcane(~%spell%~) = 1
+    READ_ASCII at spell (8) NULL
+    PATCH_IF SHORT_AT (at + 10) = kind OR (clear_minor AND (~%spell%~ STRING_MATCHES_REGEXP ~DW#MS.*~ = 0)) BEGIN
+      SET $forget(~%spell%~) = 1
     END
   END
   READ_LONG 0x2a8 info
@@ -1753,16 +1768,18 @@ BEGIN
   READ_LONG 0x2b0 memorized
   FOR (i = 0; i < rows; ++i) BEGIN
     SET at = info + 16 * i
-    PATCH_IF SHORT_AT (at + 6) = 1 BEGIN
+    PATCH_IF SHORT_AT (at + 6) = kind OR clear_minor BEGIN
       READ_LONG (at + 8) first
       READ_LONG (at + 12) count
       FOR (j = first; j < first + count; ++j) BEGIN
         READ_ASCII (memorized + 12 * j) spell (8) NULL
-        SET $arcane(~%spell%~) = 1
+        PATCH_IF SHORT_AT (at + 6) = kind OR (~%spell%~ STRING_MATCHES_REGEXP ~DW#MS.*~ = 0) BEGIN
+          SET $forget(~%spell%~) = 1
+        END
       END
     END
   END
-  PHP_EACH arcane AS spell => unused BEGIN
+  PHP_EACH forget AS spell => unused BEGIN
     REMOVE_MEMORIZED_SPELL ~%spell%~
     REMOVE_KNOWN_SPELL ~%spell%~
   END
@@ -1771,17 +1788,137 @@ BEGIN
   READ_LONG 0x2ac rows
   FOR (i = 0; i < rows; ++i) BEGIN
     SET at = info + 16 * i
-    PATCH_IF SHORT_AT (at + 6) = 1 BEGIN
+    PATCH_IF SHORT_AT (at + 6) = kind BEGIN
       READ_LONG (at + 12) count
       WRITE_SHORT (at + 2) count
       WRITE_SHORT (at + 4) count
     END
   END
-  // The game recomputes slots from class, level and specialization. Supply only
-  // the extra slots needed by the designed book (bit 0 = first level).
-  LPF DELETE_EFFECT INT_VAR match_opcode = 42 silent = 1 END
-  PATCH_IF bonus > 0 BEGIN
-    LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 1 parameter2 = bonus END
+END
+
+// SPWI510 names two different abilities. Read both casting and per-ability
+// effects, including variants where only a later header carries the ward.
+DEFINE_ACTION_FUNCTION bgse_has_real_dispelling_screen RET bgse_has_ds BEGIN
+  OUTER_SET bgse_has_ds = 0
+  ACTION_IF FILE_EXISTS_IN_GAME ~spwi510.spl~ BEGIN
+    COPY_EXISTING ~spwi510.spl~ ~override~
+      READ_LONG 0x64 abilities ELSE 0
+      READ_SHORT 0x68 headers ELSE 0
+      READ_LONG 0x6a effects ELSE 0
+      SET selector = 0
+      SET ward = 0
+      FOR (i = 0; i <= headers AND headers > 0; ++i) BEGIN
+        PATCH_IF i = 0 BEGIN
+          READ_SHORT 0x6e first ELSE 0
+          READ_SHORT 0x70 count ELSE 0
+        END ELSE BEGIN
+          SET header = abilities + (i - 1) * 0x28
+          READ_SHORT (header + 0x1e) count ELSE 0
+          READ_SHORT (header + 0x20) first ELSE 0
+        END
+        FOR (j = first; j < first + count AND effects + 0x30 * (j + 1) <= BUFFER_LENGTH; ++j) BEGIN
+          SET at = effects + 0x30 * j
+          READ_SHORT at op
+          READ_LONG (at + 8) p2
+          READ_ASCII (at + 0x14) res (8) NULL
+          PATCH_IF op = 214 BEGIN SET selector = 1 END
+          PATCH_IF (op = 101 AND p2 = 58) OR (op = 206 AND
+              ((~%res%~ STRING_EQUAL_CASE ~SPWI513B~) OR (~%res%~ STRING_EQUAL_CASE ~CBHDSRM~))) BEGIN
+            SET ward = 1
+          END
+        END
+      END
+      SET bgse_has_ds = ward AND NOT selector
+    BUT_ONLY
+  END
+END
+
+// Write the flex slot by position, leaving its neighbours (including any
+// hand-added spells), row capacities, and the rest of the book untouched.
+DEFINE_PATCH_FUNCTION bgse_screen_slot BEGIN
+  READ_LONG 0x2a8 info
+  READ_LONG 0x2ac rows
+  READ_LONG 0x2b0 spells
+  SET placed = 0
+  FOR (i = 0; i < rows; ++i) BEGIN
+    SET row = info + 16 * i
+    PATCH_IF SHORT_AT row = 4 AND SHORT_AT (row + 6) = 1 BEGIN
+      READ_LONG (row + 8) first
+      READ_LONG (row + 12) count
+      PATCH_IF count > 0 BEGIN
+        SET slot = spells + 12 * (first + (count > 1 ? 1 : 0))
+        WRITE_ASCII slot ~SPWI510~ #8
+        WRITE_LONG (slot + 8) 1
+        SET placed = 1
+      END
+    END
+  END
+  REMOVE_KNOWN_SPELL ~SPWI510~
+  ADD_KNOWN_SPELL ~SPWI510~ #4 ~wizard~
+  PATCH_IF NOT placed BEGIN ADD_MEMORIZED_SPELL ~SPWI510~ #4 ~wizard~ (1) END
+END
+
+// Replace only the named proficiency, including increment-mode effects.
+DEFINE_PATCH_FUNCTION bgse_encounter_proficiency INT_VAR stat = 0 pips = 0 BEGIN
+  READ_BYTE 0x33 wide
+  READ_LONG 0x2c4 start
+  READ_LONG 0x2c8 count
+  FOR (i = 0; i < count; ++i) BEGIN
+    SET at = start + i * (wide ? 0x108 : 0x30)
+    SET param = at + (wide ? 0x18 : 8)
+    PATCH_IF SHORT_AT (at + (wide ? 8 : 0)) = 233 AND SHORT_AT param = stat BEGIN
+      WRITE_LONG param stat
+    END
+  END
+  LPF DELETE_EFFECT INT_VAR match_opcode = 233 match_parameter2 = stat silent = 1 END
+  LPF bgse_encounter_effect INT_VAR opcode = 233 parameter1 = pips parameter2 = stat END
+END
+
+DEFINE_ACTION_FUNCTION bgse_thayan
+  INT_VAR level = 5 kit = 0 hp = 30
+  STR_VAR cre = ~~ book = ~~
+  RET bgse_changed
+BEGIN
+  OUTER_SET bgse_changed = 0
+  ACTION_IF FILE_EXISTS_IN_GAME ~%cre%.cre~ BEGIN
+    OUTER_SET bgse_changed = 1
+    COPY_EXISTING ~%cre%.cre~ ~override~
+      LPF bgse_chapter7_wizard INT_VAR level = level kit = kit clear_minor = 1
+        STR_VAR cre = EVAL ~%cre%~ book = EVAL ~%book%~ END
+      WRITE_SHORT 0x24 hp
+      WRITE_SHORT 0x26 hp
+      // Mage defaults for levels 5 through 7, overridden by the game's tables.
+      WRITE_BYTE 0x52 ((level = 7) ? 18 : 19)
+      WRITE_BYTE 0x54 ((level = 5) ? 14 : 13)
+      WRITE_BYTE 0x55 ((level = 5) ? 11 : 9)
+      WRITE_BYTE 0x56 ((level = 5) ? 13 : 11)
+      WRITE_BYTE 0x57 ((level = 5) ? 15 : 13)
+      WRITE_BYTE 0x58 ((level = 5) ? 12 : 10)
+      PATCH_FOR_EACH table IN thac0 savewiz BEGIN
+        PATCH_IF FILE_EXISTS_IN_GAME ~%table%.2da~ BEGIN
+          INNER_PATCH_FILE ~%table%.2da~ BEGIN
+            READ_2DA_ENTRIES_NOW rows (level + 1)
+            FOR (i = 0; i < rows; ++i) BEGIN
+              READ_2DA_ENTRY_FORMER rows i 0 label
+              READ_2DA_ENTRY_FORMER rows i level value
+              TO_UPPER label
+              PATCH_IF IS_AN_INT ~%value%~ BEGIN SET $stat_value(~%label%~) = value END
+            END
+          END
+          PHP_EACH stat_value AS label => value BEGIN
+            PATCH_MATCH ~%label%~ WITH
+              MAGE BEGIN WRITE_BYTE 0x52 value END
+              DEATH BEGIN WRITE_BYTE 0x54 value END
+              WANDS BEGIN WRITE_BYTE 0x55 value END
+              POLY BEGIN WRITE_BYTE 0x56 value END
+              BREATH BEGIN WRITE_BYTE 0x57 value END
+              SPELL BEGIN WRITE_BYTE 0x58 value END
+              DEFAULT
+            END
+          END
+          CLEAR_ARRAY stat_value
+        END
+      END
   END
 END
 
@@ -1822,3 +1959,18 @@ BEGIN
   LPF bgse_encounter_effect INT_VAR opcode = 233 parameter1 = 5 parameter2 = 93 END
   LPF bgse_encounter_effect INT_VAR opcode = 233 parameter1 = 2 parameter2 = 111 END
 END
+
+<<<<<<<< .../bgse-inline/bgse-denak.d
+EXTEND_BOTTOM ~DENAK~ 3
+  IF ~~ THEN REPLY ~Very well. Leave in peace while Edwin vouches for you.~
+    DO ~ActionOverride("BRENDAN",EscapeArea())
+        ActionOverride("LASALA",EscapeArea())
+        ActionOverride("DIANA",EscapeArea())
+        EscapeArea()~ EXIT
+  IF ~~ THEN REPLY ~Edwin's ties to Thay won't save you today — defend yourselves!~
+    DO ~ActionOverride("BRENDAN",Enemy())
+        ActionOverride("LASALA",Enemy())
+        ActionOverride("DIANA",Enemy())
+        Enemy()~ EXIT
+END
+>>>>>>>>

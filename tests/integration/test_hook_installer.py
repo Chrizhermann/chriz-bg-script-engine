@@ -2683,3 +2683,180 @@ def test_boss04_silent_duo_and_stalker(boss04) -> None:
     for ally in ('SLYTHE', 'KRYSTIN'):
         assert f'EXISTS("{ally}")' in area and f'ALLEGIANCE("{ally}",ENEMY)' in scripts['BGSESTLS']
     assert 'ENEMY()' in scripts['BGSESTLS']
+
+
+THAYANS = {
+    'DENAK': (7, 42, 0x0080, ['114 118 118 112', '215 224 212', '309 302', '407']),
+    'DIANA': (6, 36, 0x0800, ['103 112 112 118', '211 212', '304 303']),
+    'BRENDA': (5, 30, 0x1000, ['106 119 119 112', '205 212', '313']),
+    'LASALA': (5, 30, 0x2000, ['116 112 112 104', '204 212', '312']),
+}
+
+
+def _wilderness(root, area, edited):
+    out, src = root / 'override', root / 'fixture'
+    (out / 'ACTION.IDS').write_text(ACTION + '58 SpellRES(S:RES*,O:Target*)\n472 EEex_LuaAction(S:Chunk*)\n')
+    (out / 'TRIGGER.IDS').write_text(TRIGGER + '0x4023 IsValidForPartyDialogue(O:Creature*)\n'
+                                    '0x410E EEex_LuaTrigger(S:Chunk*)\n')
+    (out / 'STATE.IDS').write_text(IDS['STATE'] + '16 STATE_INVISIBLE\n4194304 STATE_IMPROVEDINVISIBILITY\n')
+    (out / 'THAC0.2DA').write_text('2DA V1.0\n0\n  1 2 3 4 5 6 7\nMAGE 20 20 20 19 19 19 18\n')
+    (out / 'SAVEWIZ.2DA').write_text('2DA V1.0\n0\n  1 2 3 4 5 6 7\nDEATH 14 14 14 14 14 13 13\n'
+                                    'WANDS 11 11 11 11 11 9 9\nPOLY 13 13 13 13 13 11 11\n'
+                                    'BREATH 15 15 15 15 15 13 13\nSPELL 12 12 12 12 12 10 10\n')
+    (src / f'{area}.baf').write_text('IF True() THEN RESPONSE #100 SetGlobal("Story","GLOBAL",1) END\n')
+    dlg = ['BEGIN ~DENAK~']
+    for i in range(5):
+        trigger = 'WEIGHT #0 ~IsValidForPartyDialogue("EDWIN")~' if i == 3 else '~False()~'
+        action = 'Enemy()' if edited else 'EscapeArea()'
+        extra = 'IF ~~ THEN DO ~NoAction()~ EXIT' if edited and i == 3 else ''
+        dlg.append(f'IF {trigger} THEN BEGIN {i}\n SAY ~Line {i}~\n IF ~~ THEN DO ~{action}~ EXIT\n{extra}\nEND')
+    (src / 'denak.d').write_text('\n'.join(dlg))
+    (src / 'wilderness.tp2').write_text('BACKUP ~fixture/wild-backup~\nAUTHOR ~Test~\nBEGIN ~Wilderness~\n'
+                                        f'COMPILE ~fixture/{area}.baf~ ~fixture/denak.d~\n')
+    _run(root, 'fixture/wilderness.tp2', '--force-install-list', '0')
+    for name in ('AROW02 AROW05 AROW11 HELM01 BOW04 BOW05 COMPB05 SIRINE1 POTN09 POTN18 PLAT01').split():
+        (out / f'{name}.ITM').write_bytes(_itm_file())
+    # Real resources are never part of this game. Include the earlier casters' other levels too.
+    for code in set(re.findall(r'SP(?:WI|PR)\d{3}', (ROOT / 'bgse/encounters.tpa').read_text(encoding='utf-8'))):
+        if code != 'SPWI510' and not (edited and code in ('SPPR323', 'SPPR520', 'SPPR250')):
+            (out / f'{code}.spl').write_bytes(_spl(1 if code.startswith('SPWI') else 2, opcode=17))
+    (out / 'DW#MS0.SPL').write_bytes(_spl(4))
+    if not edited:
+        (out / 'DW#MS4.SPL').write_bytes(_spl(4))
+
+    def actor(name, book=None, items=(), effects=(), cls=1):
+        data = _book_cre(book or {}, items=items, name=name)
+        data = _patch_cre(data, hp=1 if edited else 91, level=18, cls=cls, effs=effects,
+                          scripts=['DW#SHDLG', '', '', '', 'B-HKMAG'])
+        (out / f'{name}.CRE').write_bytes(data)
+
+    for name in THAYANS:
+        actor(name, {(1, 4): ['SPWI408', 'SPWI406'], (1, 5): ['SPWI508'] * 3, (1, 8): ['ODD'],
+                     (2, 1): ['DW#MS88' if edited else 'DW#MS0', 'STORY']}, effects=[_fx_v1(42)])
+    for name in 'KYSUS REZDAN DAVAEO NAAMAN CYTHAN KRYSTI SHALDR GALDOR SEMAJ'.split():
+        actor(name, {(1, 5): ['SPWI521', 'SPWI520', 'SPWI504', 'SPWI505']
+               if name == 'KYSUS' and not edited else ['SPWI508'] * 2})
+    actor('BASSIL', {(0, 5): ['SPPR517'], (0, 6): ['EXTRA']}, cls=3)
+    actor('MUTAMI', {(1, 1): ['SPWI116'] * 3, (1, 5): ['EXTRA']})
+    gear = [('HELM01', None), ('POTN09', None)]
+    actor('KIRIAN', items=gear + [('SCRL69', 18), ('SCRL76', 19), ('SCRL78', 20)])
+    actor('LINDIN', items=gear)
+    actor('PETER', items=[('POTN26', 18), ('POTN13', 19), ('POTN18', None), ('POTN09', None), ('PLAT01', None)])
+    actor('BAERIN', items=[('BOW04', None), ('HELM01', None), ('AROW11', None), ('AROW02', 13), ('AROW02', 14)])
+    actor('KAHRK', {(2, 1): ['DW#MS13']}, [('DW#UDKAK', 9), ('DW#KAKAT', 22), ('MAGE06', 4)],
+          [_fx_v1(233, p1=1, p2=94), _fx_v1(42)], cls=126)
+    actor('SIL', items=[('SIRINE1', 9), ('COMPB05', 10), ('AROW05', 13), ('BOW05', 21)],
+          effects=[_fx_v1(233, p1=1, p2=0x10069 if edited else 105)])
+    actor('SIRINE', items=[('COMPB05', 9), ('SIRINE1', 10), ('BOW05', None)])
+    (out / 'AROW03.ITM').write_bytes(_itm_file())
+    for name in ('OSMADI', 'CORSONE'):
+        actor(name, {(0, 4): ['SPPR406', 'SPPR406']}, cls=11)
+
+
+@pytest.mark.parametrize('variant', ['ward', 'selector', 'redirect', 'missing', 'no-header', 'wrong-ward',
+                                     'casting-ward', 'casting-selector'])
+def test_boss06_wilderness(tmp_path, variant):
+    real = variant in ('ward', 'redirect', 'casting-ward')
+    edited = variant in ('selector', 'redirect', 'missing')
+    area = 'AR3500' if edited else 'BG3500'
+    _fake_game(tmp_path, game='bgee' if edited else 'eet')
+    _wilderness(tmp_path, area, edited)
+    spl = bytearray(_spl(1, opcode=101, parameter2=58 if variant != 'wrong-ward' else 59))
+    if variant == 'selector':
+        spl = _spl(1, opcode=214, extra=[(101, 1, 58, 0, 300, '')])
+    if variant == 'redirect':
+        spl = _spl(1, opcode=17, extra=[(206, 1, 0, 0, 300, 'CBHDSRM')])
+    if variant in ('casting-ward', 'casting-selector'):
+        selector = variant == 'casting-selector'
+        spl = bytearray(_spl(1, opcode=214 if selector else 206,
+                             extra=[(101, 1, 58 if selector else 5, 0, 300, '')]))
+        struct.pack_into('<HH', spl, 0x6e, 0, 1)
+        struct.pack_into('<HH', spl, 0x72 + 0x1e, 1, 1)
+        struct.pack_into('8s', spl, 0x9a + 0x14, b'SPWI513B')
+    if variant == 'no-header':
+        struct.pack_into('<H', spl, 0x68, 0)
+    if variant != 'missing':
+        (tmp_path / 'override/SPWI510.SPL').write_bytes(spl)
+    before = _snapshot(tmp_path)
+    output = _install(tmp_path, '--force-install-list', '0')
+    assert 'SUCCESSFULLY INSTALLED' in output and 'ERROR' not in output, output
+    files = _snapshot(tmp_path)
+    actors = {Path(k).stem.upper(): data for k, data in files.items() if k.endswith('.cre')}
+    bassil = actors['BASSIL']
+    assert bassil[0x23b] == 16 and b'SPPR517' not in bassil and b'EXTRA' not in bassil
+    _assert_book(bassil, ['SPPR102 SPPR113 SPPR109 SPPR111 SPPR101 SPPR108',
+                          'SPPR211 SPPR208 SPPR208 SPPR208 SPPR214 SPPR201',
+                          ('SPPR304' if edited else 'SPPR323') + ' SPPR314 SPPR316 SPPR301',
+                          'SPPR405 SPPR403 SPPR416', 'SPPR512 ' + ('SPPR503' if edited else 'SPPR520')], 0)
+    assert [fx[2:4] for fx in _cre_effects_v1(bassil) if fx[0] == 62] == [(1, 4)]
+    assert sorted(fx[2:4] for fx in _cre_effects_v1(actors['MUTAMI']) if fx[0] == 42) == [(1, 4), (2, 2)]
+    assert struct.unpack_from('<HH', actors['MUTAMI'], 0x24) == (32, 32)
+    _assert_book(actors['MUTAMI'], ['SPWI112 SPWI112 SPWI118 SPWI106 SPWI114',
+                                    'SPWI212 SPWI212 SPWI211 SPWI220 SPWI205', 'SPWI302 SPWI311 SPWI312 SPWI317'])
+    slots = {name: _items_of(data) for name, data in actors.items()}
+    assert actors['KIRIAN'][0x23a] == 16 and slots['KIRIAN'][0] == 'HELM01'
+    assert [slots['KIRIAN'][i] for i in (18, 19, 20, 21)] == ['SCRL69', 'SCRL76', 'SCRL78', 'POTN09']
+    assert actors['PETER'][0x23b] == 15
+    assert [slots['PETER'][i] for i in (1, 18, 19, 20, 21)] == ['PLAT01', 'POTN26', 'POTN13', 'POTN09', 'POTN18']
+    assert [len(_book_of(actors['PETER'])[0][0, i]) for i in (1, 2, 3)] == [5, 4, 1]
+    assert slots['LINDIN'] == {0: 'HELM01', 20: 'POTN09'}
+    assert slots['BAERIN'] == {0: 'HELM01', 9: 'BOW04', 13: 'AROW11', 14: 'AROW02', 15: 'AROW02'}
+    for i, res, count in [(13, 'AROW11', 30), (14, 'AROW02', 20), (15, 'AROW02', 20)]:
+        _assert_droppable(actors['BAERIN'], i, res, count)
+    for name, (level, hp, kit, rows) in THAYANS.items():
+        data = actors[name]
+        assert data[0x234:0x237] == bytes([level, 1, 1])
+        assert struct.unpack_from('<I', data, 0x244)[0] == kit << 16
+        assert struct.unpack_from('<HH', data, 0x24) == (hp, hp)
+        assert data[0x52] == (18 if level == 7 else 19)
+        assert data[0x54:0x59] == bytes([14, 11, 13, 15, 12] if level == 5 else [13, 9, 11, 13, 10])
+        _assert_book(data, [' '.join('SPWI' + n for n in row.split()) for row in rows])
+        assert set(_book_of(data)[0]) == {(1, i + 1) for i in range(len(rows))} | {(2, 1)}
+        assert _book_of(data)[0][2, 1] == ['STORY']
+        assert not any(x[0] == 42 for x in _cre_effects_v1(data))
+        assert all(ref not in data for ref in (b'SPWI408', b'SPWI406', b'DW#MS', b'EXTRA', b'ODD'))
+    denak = files['override/denak.dlg']
+    states = struct.unpack_from('<I', denak, 0xc)[0]
+    assert struct.unpack_from('<I', denak, states + 3 * 16 + 8)[0] == 2
+    dialog = _decompile_dlg(tmp_path, 'denak')
+    assert 'IsValidForPartyDialogue("EDWIN")' in dialog and 'THEN BEGIN 4' in dialog
+    for who in ('BRENDAN', 'LASALA', 'DIANA'):
+        for action in ('EscapeArea', 'Enemy'):
+            assert f'ActionOverride("{who}",{action}())' in dialog
+    tlk = (tmp_path / 'lang/en_us/dialog.tlk').read_bytes()
+    assert b'Very well. Leave in peace while Edwin vouches for you.' in tlk
+    assert "Edwin's ties to Thay won't save you today — defend yourselves!".encode() in tlk
+    kahrk = actors['KAHRK']
+    assert kahrk[0x248:0x260].startswith(b'DW#SHDLGBGSEKAHR') and kahrk[0x273] == 126
+    assert kahrk[0x234:0x237] == bytes([12, 12, 1]) and kahrk[0x238] == 19
+    assert struct.unpack_from('<I', kahrk, 0x244)[0] == 0x08000000
+    assert kahrk[0x52:0x54] == bytes([9, 3]) and struct.unpack_from('<HH', kahrk, 0x24) == (103, 103)
+    assert slots['KAHRK'] == {9: 'DW#UDKAK', 22: 'DW#KAKAT'} and b'MAGE06' not in kahrk
+    assert _proficiencies(kahrk) == {(94, 4), (113, 2)}
+    assert not any(x[0] == 42 for x in _cre_effects_v1(kahrk))
+    assert _book_of(kahrk)[0][2, 1] == ['DW#MS0' if edited else 'DW#MS4']
+    _assert_book(kahrk, ['SPWI112 SPWI112 SPWI114 SPWI118', 'SPWI212 SPWI212 SPWI219 SPWI204',
+                         'SPWI302 SPWI311 SPWI304 SPWI308', 'SPWI408 SPWI429 SPWI406 SPWI402',
+                         'SPWI505 SPWI503 SPWI523 ' + ('SPWI510' if real else 'SPWI503'), 'SPWI615 SPWI613 SPWI611'])
+    for name, count in zip('KYSUS REZDAN DAVAEO NAAMAN CYTHAN KRYSTI SHALDR GALDOR SEMAJ KAHRK'.split(),
+                           [2 if edited else 4, 2, 4, 2, 4, 5, 5, 3, 5, 4]):
+        fifth = _book_of(actors[name])[0][1, 5]
+        assert len(fifth) == count and fifth.count('SPWI510') == int(real), (name, fifth)
+    scripts = _decompile(tmp_path, ['bgsekahr', area])
+    assert 'BGSE_ScaleItems' in scripts[area] and 'BAERIN' in scripts[area] and 'Story' in scripts[area]
+    plan = scripts['BGSEKAHR']
+    assert ('SPWI510' in plan) == real and plan.index('BGSE_Claim') > plan.index('SPWI613')
+    for marker in ['SPWI505', 'SPWI408', 'SPWI212', 'SPWI611', 'BGSE_RollSpellbook', 'RunAwayFromNoLeaveArea']:
+        assert marker in plan
+    assert actors['SIL'][0x52] == 11 and actors['SIL'][0x23c] == 18 and _proficiencies(actors['SIL']) == {(105, 2)}
+    assert slots['SIL'] == {9: 'COMPB05', 10: 'SIRINE1', 13: 'AROW05'}
+    assert (b'SPPR250' in actors['SIL']) == (not edited)
+    assert slots['SIRINE'] == {9: 'COMPB05', 10: 'SIRINE1'} and b'BOW05' not in actors['SIRINE']
+    for name, spells in [('OSMADI', ['SPPR419', 'SPPR410']), ('CORSONE', ['SPPR410', 'SPPR402'])]:
+        assert Counter(_book_of(actors[name])[0][0, 4]) == Counter(spells) and b'SPPR406' not in actors[name]
+    assert files['override/arow03.itm'] == before['override/arow03.itm']
+    if variant == 'ward':
+        _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+        assert _snapshot(tmp_path) == files
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before

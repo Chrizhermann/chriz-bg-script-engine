@@ -14,7 +14,7 @@ for resref,o in pairs(encounters.ORDERS) do
     assert(orders.check(o),resref)
     count=count+1
 end
-assert(count==59)
+assert(count==66)
 for _,resref in ipairs({'TARNES','KARLAT','NEIRA','LAMALH','ZEELA','TELKA','MANEIR','MOLKAR','DRAKAR','HALACA','MORVIN'}) do
     local o=encounters.ORDERS[resref]
     assert(o.target=='protagonist' and o.bonus==encounters.LIGHT and not o.always,resref)
@@ -199,6 +199,66 @@ list(o.KRYSTI.opener[1],'SPWI613,SPWI609')
 list(o.KRYSTI.allySpells,'SPWI613')
 list(o.KRYSTI.sequencers.minor,'SPWI215,SPWI224')
 list(o.KRYSTI.sequencers.sequencer,'SPWI312,SPWI224,SPWI412')
+groups=groups+1
+
+-- 7. Wilderness. Designer extras spend real slots. Automatic selection must
+-- not put PfNM back on Core, or either ward on the still-neutral speakers.
+assert(o.BASSIL.prep==false and o.KAHRK.prep==false and o.DENAK.leader and o.SIL.leader)
+assert(o.SIRINE and not o.SIRINE.leader)
+local savedOrders=choices.orderBook(o)
+assert(savedOrders['*AHRK'].prep==false and savedOrders['*UTAMI'].prebuffFrom==4)
+list(o.BAERIN.stacks.AROW11,'0,0,0,30,30')
+assert(o.MUTAMI.prebuffFrom==4)
+for i,name in ipairs({'SPWI311','SPWI212','SPWI317'}) do
+    local pair=o.MUTAMI.prebuff[i]
+    assert(pair.cast==name and pair.spend==name)
+end
+local prebuff=require('combat-intent.prebuff')
+local spells=require('combat-intent.spells')
+local ward={kind='SPL',resref='SPWI510',level=5,spellType=1,flags=0,casting={},
+    abilities={{target=5,projectile=158,effects={
+        {opcode=101,p1=0,p2=58,target=2,timing=0,duration=300,prob1=100,prob2=0,power=5,res='',
+            dice=0,sides=0,save=0,saveBonus=0,special=0}}}}}
+local screen={list='mage',level=5,resref='SPWI510',ready=1,spell=spells.classify(ward,1,function()
+    return {kind='PRO',type=3,areaFlags=192,radius=256,trigger=256}
+end)}
+local classified=assert(prebuff.classify(screen))
+assert(classified.phase=='short' and classified.span==300 and classified.priority>=300 and classified.from==4)
+assert(classified.protection.immuneBy.opcodes[58])
+local function selected(difficulty,order)
+    return #prebuff.select{phase='short',difficulty=difficulty,orders=order,spells={screen}}
+end
+assert(selected(3,o.CYTHAN)==0 and selected(4,o.CYTHAN)==1 and selected(5,o.KAHRK)==0)
+screen.spell.choice=true
+assert(not prebuff.classify(screen))
+screen.spell.choice=nil
+screen.resref='SPWI311'
+assert(selected(3,o.MUTAMI)==0 and selected(3,nil)==1 and selected(5,o.BASSIL)==0)
+groups=groups+1
+
+-- 8. The gaze is a weapon payload. Opcode 101 blocks its strike in
+-- choice.hitsOn, while the claws still deal ordinary weapon damage.
+local targeting=require('combat-intent.targeting')
+local weapons=require('combat-intent.weapons')
+local ghoul={protections={{opcode=101,p2=134},{opcode=101,p2=109}}}
+local gaze={opcodes={[134]=true,[109]=true}}
+assert(targeting.protected(ghoul,gaze) and not targeting.protected({protections={}},gaze))
+assert(not weapons.immuneTo(ghoul,{ranged=false,enchantment=0}))
+local claws={item='BASILG2',body=true,damage=9,damageType=2,apr=3,thac0=10}
+local eye={item='BASILG1',body=true,ranged=true,range=30,damage=0,apr=3,thac0=10}
+ward.abilities[1].target=1
+ward.abilities[1].projectile=1
+ward.abilities[1].effects[1].opcode=134
+eye.strike=spells.classify(ward,1)
+local target={id=2,x=120,y=100,hp=36,maxHp=36,state=0,held=0,sanctuary=0,ac=10,mr=0,
+    saves={poly=20},resist={},protections=ghoul.protections}
+local battle={frame={self={id=1,x=100,y=100,hp=80,maxHp=80,state=0,weapon=eye,arsenal={claws}},
+    enemies={target},allies={}},mind=require('combat-intent.mind').new(),plan={}}
+local choice=require('combat-intent.choice')
+local attacks=choice.weaponOptions(battle)
+assert(#attacks==1 and attacks[1].resref=='BASILG2' and attacks[1].melee)
+target.protections={}
+assert(#choice.weaponOptions(battle)==2)
 groups=groups+1
 
 return groups

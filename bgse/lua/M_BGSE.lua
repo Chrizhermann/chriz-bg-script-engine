@@ -7043,6 +7043,16 @@ M.ORDERS={
         stacks={POTN11={0,0,0,1,1},SCRL2G={0,0,0,1,1},SCRL5I={0,0,0,0,1}}},
     TAZOK2={opener={'POTN14',rage},openerFrom=4,meleeAbility=rage,stacks={POTN14={0,0,1,2,2}}},
     ['DW#DIARM']={stacks={AROW07={0,0,1,2,2},POTN14={0,0,1,2,2},POTN11={0,0,0,1,1}}},
+    -- Wilderness. Let the dialogue end the delusion and the jar script
+    -- handle Kahrk's first hostile round. Neither gets automatic wards.
+    BASSIL={prep=false},
+    MUTAMI={prebuff={{cast='SPWI311',spend='SPWI311'},{cast='SPWI212',spend='SPWI212'},
+        {cast='SPWI317',spend='SPWI317'}},prebuffFrom=4,prepSkip={'SPWI311'}},
+    BAERIN={stacks={AROW11={0,0,0,30,30}}},
+    DENAK={leader=true},
+    KAHRK={prep=false},
+    SIL={leader=true},
+    SIRINE={},
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
@@ -13744,6 +13754,127 @@ function M.holds(kind,cast,spent,orders,area,nativePrebuffs,nativeContingencies)
 end
 return M
 end
+factories["combat-intent.spellbooks"]=function(require)
+-- One flex copy per listed level. Match by occurrence, not file position:
+-- WeiDU can reverse the order of a level. Everything else is fixed, including
+-- the first 'keep' copies of each named spell.
+local rng=require('kernel.rng')
+local M={}
+
+local function flex(original,keep,...)
+    return {original=original,keep=keep,choices={original,...}}
+end
+
+-- The installer stocks one screen. Below Hard, restore that slot's normal
+-- spell before the first snapshot, so it also works during ordinary combat.
+local function screen(normal)
+    return {original='SPWI510',keep=0,choices={'SPWI510',normal},from=4}
+end
+
+M.POOLS={
+    BASSIL={priest=true,
+        [1]=flex('SPPR108',0,'SPPR102','SPPR113'),
+        [2]=flex('SPPR201',0,'SPPR203','SPPR211','SPPR213')},
+    MUTAMI={kit=0x80,
+        [1]=flex('SPWI112',1,'SPWI106','SPWI118'),
+        [2]=flex('SPWI212',1,'SPWI211','SPWI224','SPWI220')},
+    DENAK={kit=0x80,[1]=flex('SPWI118',1,'SPWI112','SPWI102')},
+    DIANA={kit=0x800,[1]=flex('SPWI112',1,'SPWI103','SPWI118')},
+    BRENDA={kit=0x1000,[1]=flex('SPWI119',1,'SPWI112','SPWI118')},
+    LASALA={kit=0x2000,[1]=flex('SPWI112',1,'SPWI103','SPWI116')},
+    KAHRK={kit=0x800,
+        [1]=flex('SPWI112',1,'SPWI118','SPWI103'),
+        [2]=flex('SPWI212',1,'SPWI204','SPWI226'),[5]=screen('SPWI503')},
+    LENDAR={kit=0x800,[1]=flex('SPWI112',1,'SPWI103','SPWI118')},
+    OGREMA02={[1]=flex('SPWI103',1,'SPWI112','SPWI118')},
+    PRAT={[1]=flex('SPWI102',0,'SPWI114','SPWI118')},
+    SAKUL={[1]=flex('SPWI121',1,'SPWI112','SPWI118')},
+    CYTHAN={kit=0x800,[1]=flex('SPWI112',1,'SPWI118','SPWI103'),[5]=screen('SPWI503')},
+    NARCIL={[1]=flex('SPWI122',1,'SPWI112','SPWI118')},
+    KYSUS={kit=0x80,[5]=screen('SPWI520')},
+    REZDAN={kit=0x200,[5]=screen('SPWI508')},
+    NAAMAN={kit=0x200,[5]=screen('SPWI508')},
+    DAVAEO={kit=0x800,[5]=screen('SPWI522')},
+    KRYSTI={[5]=screen('SPWI513')},
+    SHALDR={kit=0x1000,[5]=screen('SPWI506')},
+    GALDOR={[5]=screen('SPWI522')},
+    SEMAJ={kit=0x80,[5]=screen('SPWI513')},
+}
+
+-- The explicit school rules apply even when a replacement SPL omits its
+-- exclusion mask. The installed SPL can exclude further kits or classes.
+local forbidden={
+    [0x80]={[3]=true}, [0x200]={[6]=true}, [0x800]={[2]=true,[4]=true},
+    [0x1000]={[5]=true}, [0x2000]={[1]=true,[7]=true},
+}
+local function bit(mask,flag) return math.floor(mask/flag)%2==1 end
+local function legal(pool,level,spell)
+    if type(spell)~='table' or spell.level~=level or spell.spellType~=(pool.priest and 2 or 1)
+        or type(spell.abilities)~='table' or not spell.abilities[1] then return false end
+    local mask=spell.exclusion or 0
+    -- Bassilus is a chaotic evil cleric.
+    if pool.priest then return not (bit(mask,0x40000000) or bit(mask,1) or bit(mask,2)) end
+    local kit=pool.kit
+    return not kit or not (bit(mask,kit) or forbidden[kit][spell.school])
+end
+
+-- The same resref can be the Spell Immunity selector on other installs.
+local function realScreen(spell)
+    if not (spell and spell.abilities and spell.abilities[1]) then return false end
+    local ward,selector=false,false
+    local function scan(effects)
+        for _,fx in ipairs(effects or {}) do
+            if fx.opcode==214 then selector=true end
+            if (fx.opcode==101 and fx.p2==58) or
+                (fx.opcode==206 and (fx.res=='SPWI513B' or fx.res=='CBHDSRM')) then ward=true end
+        end
+    end
+    scan(spell.casting)
+    for _,ability in ipairs(spell.abilities) do scan(ability.effects) end
+    return ward and not selector
+end
+
+-- Independent streams: a missing candidate or exhausted slot on one level
+-- cannot shift another roll. All integer products fit exactly in doubles.
+local function pick(seed,cre,level,index,n)
+    local value=seed
+    for i=1,#cre do value=(value*257+cre:byte(i))%2147483647 end
+    value=(value*257+level*31+index)%2147483646
+    return rng.new(value+1):nextInt(1,n)
+end
+
+-- book[level] is an array of resrefs, available[resref] a parsed SPL.
+-- No changes to the input, no invented records, no dependence on pairs order.
+function M.roll(cre,book,seed,available,difficulty)
+    local pool=M.POOLS[cre]
+    local result={}
+    for level,slots in pairs(book) do
+        local rule=pool and pool[level]
+        local copies=0
+        result[level]={}
+        for i,res in ipairs(slots) do
+            result[level][i]=res
+            if rule and rule.original==res then
+                copies=copies+1
+                if rule.from then
+                    local normal=rule.choices[2]
+                    if copies==1 and difficulty and difficulty<rule.from and realScreen(available[res])
+                        and legal(pool,level,available[normal]) then result[level][i]=normal end
+                elseif copies==rule.keep+1 then
+                    local options={}
+                    for _,name in ipairs(rule.choices) do
+                        if legal(pool,level,available[name]) then options[#options+1]=name end
+                    end
+                    if #options>0 then result[level][i]=options[pick(seed,cre,level,i,#options)] end
+                end
+            end
+        end
+    end
+    return result
+end
+
+return M
+end
 factories["combat-intent.prebuff"]=function(require)
 -- Native prebuff selection (Prep Phase 2a; Christopher, 2026-11-12: hostile casters prepare
 -- through our own code with zero delay, wearing hours-long buffs before combat even begins and
@@ -13907,12 +14038,17 @@ function M.classify(row,custom)
     local span=spanOf(p,b,cfg)
     if span<cfg.minShortSeconds then return nil,'too-short' end
     local phase=span>=cfg.longSeconds and 'long' or 'short'
+    local immune=p and p.immuneBy
+    local screen=row.resref=='SPWI510' and immune and
+        ((immune.opcodes and immune.opcodes[58]) or
+         (immune.spells and (immune.spells.SPWI513B or immune.spells.CBHDSRM)))
     local level=number(row.level) and row.level or number(spell.level) and spell.level or 1
     return {
         resref=row.resref,
         list=row.list,
         level=level,
         phase=phase,
+        from=screen and 4 or 1,
         point=point,
         span=span,
         priority=priorityOf(spell,p,b,level,span),
@@ -14016,7 +14152,7 @@ function M.select(input)
             if type(row)=='table' and type(row.resref)=='string' and not seen[row.resref] and
                 not skippedByOrders(input.orders,input.area,row.resref) then
                 local info=M.classify(row,cfg)
-                if info and info.phase=='long' and not alreadyActive(caster,row.resref,info) then
+                if info and diff>=info.from and info.phase=='long' and not alreadyActive(caster,row.resref,info) then
                     info.free=true
                     seen[row.resref]=true
                     longPool[#longPool+1]=info
@@ -14029,7 +14165,7 @@ function M.select(input)
             row.usable~=false and not seen[row.resref] then
             if not skippedByOrders(input.orders,input.area,row.resref) then
                 local info=M.classify(row,cfg)
-                if info and not alreadyActive(caster,row.resref,info) then
+                if info and diff>=info.from and not alreadyActive(caster,row.resref,info) then
                     seen[row.resref]=true
                     if info.phase=='long' and maxLong>0 then longPool[#longPool+1]=info
                     elseif info.phase=='short' and maxShort>0 then shortPool[#shortPool+1]=info end
@@ -19247,6 +19383,120 @@ function M.new(g,options)
 end
 return M
 end
+factories["adapters.eeex.spellbook_rng"]=function(require)
+-- Mutate ready memorization records in place. This preserves the level,
+-- slot count, spent copies and all flags. No engine handles survive this call.
+local books=require('combat-intent.spellbooks')
+local resources=require('adapters.eeex.resources')
+local M={}
+local rolled,seedName='BGSE_BOOK_ROLLED','BGSE_BOOK_SEED'
+local saved={}
+for name in pairs(books.POOLS) do saved['*'..name:sub(2)]=name end
+-- EET also has TIANA and FALDOR. Resolve these saved names by script name.
+local ambiguous={['*IANA']='DIANA',['*ALDOR']='GALDOR'}
+
+local function seedFor(g)
+    local seed=g.EEex_GameState_GetGlobalInt(seedName)
+    if seed==0 then
+        local clock=g.Infinity_GetClockTicks and g.Infinity_GetClockTicks() or 0
+        local seconds=os and os.time and os.time() or 0
+        seed=1+math.floor(seconds+clock*257+math.random()*2147483646)%2147483646
+        g.EEex_GameState_SetGlobalInt(seedName,seed)
+    end
+    return seed
+end
+
+local function replace(g,sprite,record,old,new)
+    -- CAbilityId and CheckQuickLists keep the engine's offered spell buttons
+    -- in step with the list read by creature.read. Never append another slot.
+    g.EEex_RunWithStackManager({{name='ability',struct='CAbilityId'}},function(manager)
+        local ability=manager:getUD('ability')
+        ability.m_itemType=1
+        local function adjust(name,delta)
+            ability.m_res:set(name)
+            sprite:CheckQuickLists(ability,delta,0,0)
+        end
+        record.m_spellId:set(new)
+        local debited=false
+        local ok,err=pcall(function()
+            adjust(old,-1)
+            debited=true
+            adjust(new,1)
+        end)
+        if not ok then
+            record.m_spellId:set(old)
+            if debited then adjust(old,1) end
+            error(err,0)
+        end
+    end)
+end
+
+local function roll(g,reader,sprite)
+    if not sprite or not sprite.m_resref then return false end
+    local name=sprite.m_resref:get():match('^[^%z]*'):upper()
+    if ambiguous[name] and (not sprite.m_scriptName or
+        sprite.m_scriptName:get():match('^[^%z]*'):upper()~=ambiguous[name]) then return false end
+    name=saved[name] or name
+    local pool=books.POOLS[name]
+    if not pool or g.EEex_Sprite_GetLocalInt(sprite,rolled)~=0 then return false end
+    local lists=sprite[pool.priest and 'm_memorizedSpellsPriest' or 'm_memorizedSpellsMage']
+    if not lists or not lists.getReference or not g.EEex_Sprite_SetLocalInt then return false end
+    local difficulty
+    if pool[5] then
+        local chitin=g.EngineGlobals and g.EngineGlobals.g_pBaldurChitin
+        local game=chitin and chitin.m_pObjectGame
+        difficulty=game and game.m_options and game.m_options.m_nDifficultyLevel
+        if not difficulty or difficulty<1 or difficulty>5 then return false end
+    end
+    local slots,records,available={},{},{}
+    for level=1,9 do
+        local rule=pool[level]
+        if rule and (not rule.from or difficulty<rule.from) then
+            local list=lists:getReference(level-1)
+            if not list then return false end
+            slots[level],records[level]={},{}
+            g.EEex_Utility_IterateCPtrList(list,function(record)
+                local ref=record and record.m_spellId
+                if not ref or type(record.m_flags)~='number' then return end
+                local i=#records[level]+1
+                records[level][i]=record
+                slots[level][i]=ref:get():match('^[^%z]*'):upper()
+            end)
+            for _,res in ipairs(rule.choices) do available[res]=reader.get('SPL',res) end
+        end
+    end
+    local seed=seedFor(g)
+    if not seed or seed<1 then return false end
+    local result=books.roll(name,slots,seed,available,difficulty)
+    for level,refs in pairs(result) do
+        for i,res in ipairs(refs) do
+            local record=records[level][i]
+            local old=slots[level][i]
+            if old~=res and record.m_flags%2==1 then replace(g,sprite,record,old,res) end
+        end
+    end
+    g.EEex_Sprite_SetLocalInt(sprite,rolled,1)
+    return true
+end
+
+function M.new(g,gate,reader)
+    reader=reader or resources.new(g)
+    local reported,busy=false,false
+    return function(sprite)
+        if busy or not gate:on() then return false end
+        busy=true
+        local ok,value=pcall(roll,g,reader,sprite)
+        busy=false
+        if not ok and not reported then
+            reported=true
+            (g.print or print)('[BGSE] Could not roll encounter spellbook: '..tostring(value))
+        end
+        return ok and value
+    end
+end
+
+return M
+end
 factories["adapters.eeex.dispel_arrow"]=function(require)
 -- A physical Arrow of Dispelling removes one active spell group. Keep the choice of
 -- layer shared between the archer's inspection and the actual hit (which can be later).
@@ -20069,6 +20319,11 @@ function M.orderBook(t)
         if not ok then return nil,k..': '..tostring(bad) end
         book[k:upper()]=o
     end
+    -- An area saved before the party reaches the encounter has * in
+    -- place of the first letter. Keep the same orders after loading it.
+    for _,name in ipairs({'BASSIL','MUTAMI','BAERIN','DENAK','KAHRK','SIL','SIRINE'}) do
+        book['*'..name:sub(2)]=book[name]
+    end
     return book
 end
 
@@ -20778,6 +21033,7 @@ function M.new(g,options)
     -- What the creature has ready: its spells with their classification, and the items it can
     -- drink or use from its quick slots and backpack.
     local function book(sprite)
+        if g.BGSE_RollSpellbook then g.BGSE_RollSpellbook(sprite) end
         local snapshot,err=creature.read(g,sprite,reader)
         if not snapshot then return nil,err end
         local rows={}
@@ -22327,6 +22583,7 @@ function M.new(g,options)
         local cachedLoadout=opener.loadouts[id]
         if cachedLoadout~=nil then return cachedLoadout or nil end
         if not snapshot then
+            if g.BGSE_RollSpellbook then g.BGSE_RollSpellbook(sprite) end
             snapshot=creature.read(g,sprite,reader)
             if not snapshot then return nil end
         end
@@ -22960,6 +23217,7 @@ function M.new(g,options)
         known[id]=true
         local sprite=get(id)
         if not sprite then return decline('no-sprite') end
+        if g.BGSE_RollSpellbook then g.BGSE_RollSpellbook(sprite) end
         judge(tick)
         if not frozen(id) and opener.shortReady(id) then
             opener.checkContingencies(sprite,id,family,tick)
@@ -27591,7 +27849,8 @@ end
 -- enemy. LOCALS survives saves and area re-entry, so spent arrows never come back. Use the
 -- engine's remove-item operation for zero. A zero-charge CItem would still occupy a slot.
 local function scaleItems(g,sprite)
-    local orders=encounters.ORDERS[sprite.m_resref:get():match('^[^%z]*'):upper()]
+    local name=sprite.m_resref:get():match('^[^%z]*'):upper()
+    local orders=encounters.ORDERS[name=='*AERIN' and 'BAERIN' or name]
     if not orders or not orders.stacks or g.EEex_Sprite_GetLocalInt(sprite,'BGSE_STACKS')~=0 then return false end
     local difficulty=g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel
     if not difficulty or difficulty<1 or difficulty>5 then return false end
@@ -27693,6 +27952,7 @@ function M.install(g,options)
     end
     local root=hook.install(g,options)
     rootRef=root
+    g.BGSE_RollSpellbook=require('adapters.eeex.spellbook_rng').new(g,root.gate)
     g.BGSE_ScaleItems=function(sprite)
         if not root.gate:on() then return false end
         local ok,scaled=pcall(scaleItems,g,sprite)

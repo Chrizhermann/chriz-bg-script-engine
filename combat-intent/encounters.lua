@@ -156,6 +156,16 @@ M.ORDERS={
         stacks={POTN11={0,0,0,1,1},SCRL2G={0,0,0,1,1},SCRL5I={0,0,0,0,1}}},
     TAZOK2={opener={'POTN14',rage},openerFrom=4,meleeAbility=rage,stacks={POTN14={0,0,1,2,2}}},
     ['DW#DIARM']={stacks={AROW07={0,0,1,2,2},POTN14={0,0,1,2,2},POTN11={0,0,0,1,1}}},
+    -- Wilderness. Let the dialogue end the delusion and the jar script
+    -- handle Kahrk's first hostile round. Neither gets automatic wards.
+    BASSIL={prep=false},
+    MUTAMI={prebuff={{cast='SPWI311',spend='SPWI311'},{cast='SPWI212',spend='SPWI212'},
+        {cast='SPWI317',spend='SPWI317'}},prebuffFrom=4,prepSkip={'SPWI311'}},
+    BAERIN={stacks={AROW11={0,0,0,30,30}}},
+    DENAK={leader=true},
+    KAHRK={prep=false},
+    SIL={leader=true},
+    SIRINE={},
 }
 
 -- Boss arena exit region names keyed by area resref (BG1-in-EET BG*, SoD BD*, BG2/ToB AR*,
