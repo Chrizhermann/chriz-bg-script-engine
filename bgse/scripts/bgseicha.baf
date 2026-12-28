@@ -1,0 +1,52 @@
+// Icharyd's dialogue owns the transition to Storm 1.
+IF
+  See([PC])
+  NumTimesTalkedTo(0)
+THEN
+  RESPONSE #100
+    Dialog([PC])
+END
+
+IF
+  HPPercentLT(Myself,50)
+  Global("DMWWIcharydStorm","GLOBAL",0)
+  Detect([PC])
+THEN
+  RESPONSE #100
+    StartDialogNoSet([PC])
+END
+
+IF
+  Global("DMWWIcharydStorm","GLOBAL",1)
+  DifficultyLT(HARD)
+THEN
+  RESPONSE #100
+    SetInterrupt(FALSE)
+    DestroyItem("minhp1")
+    SetGlobal("DMWWIcharydStorm","GLOBAL",2)
+    ReallyForceSpell(Myself,CLERIC_DRAW_UPON_HOLY_MIGHT)
+    ReallyForceSpell(Myself,%bgse_myrkul%)
+    SetInterrupt(TRUE)
+END
+
+IF
+  Global("DMWWIcharydStorm","GLOBAL",1)
+  DifficultyGT(NORMAL)
+THEN
+  RESPONSE #100
+    SetInterrupt(FALSE)
+    DestroyItem("minhp1")
+    SetGlobal("DMWWIcharydStorm","GLOBAL",2)
+    ReallyForceSpell(Myself,CLERIC_DRAW_UPON_HOLY_MIGHT)
+    ReallyForceSpell(Myself,CLERIC_CLOAK_OF_FEAR)
+    SetInterrupt(TRUE)
+END
+
+// Place the hook below both conversations and the surge.
+IF
+  Allegiance(Myself,ENEMY)
+  EEex_LuaTrigger("return BGSE_Claim and BGSE_Claim(EEex_LuaTrigger_Object,'fighter','dw#ichar') or false")
+THEN
+  RESPONSE #100
+    EEex_LuaAction("if BGSE_Act then BGSE_Act(EEex_LuaAction_Object) end")
+END

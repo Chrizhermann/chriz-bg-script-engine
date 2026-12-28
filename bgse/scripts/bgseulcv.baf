@@ -1,0 +1,76 @@
+// React on the prisoners' own first pass even if it precedes the area's.
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",0)
+  OR(4)
+    OpenState("Iron Grate 1",TRUE)
+    OpenState("Iron Grate 2",TRUE)
+    OpenState("BGSEGRT1",TRUE)
+    OpenState("BGSEGRT2",TRUE)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcVaultOpen","MYAREA",1)
+    Continue()
+END
+
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",0)
+  Global("BGSE_UlcWarded","LOCALS",0)
+THEN
+  RESPONSE #100
+    SetInterrupt(FALSE)
+    ReallyForceSpellRES("BGSEULCW",Myself)
+    SetGlobal("BGSE_UlcWarded","LOCALS",1)
+    SetInterrupt(TRUE)
+END
+
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",0)
+  !Allegiance(Myself,NEUTRAL)
+THEN
+  RESPONSE #100
+    ChangeEnemyAlly(Myself,NEUTRAL)
+END
+
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",0)
+THEN
+  RESPONSE #100
+    NoAction()
+END
+
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",1)
+  Global("BGSE_UlcFree","LOCALS",0)
+THEN
+  RESPONSE #100
+    SetInterrupt(FALSE)
+    ReallyForceSpellRES("BGSEULCR",Myself)
+    Enemy()
+    SetGlobal("BGSE_UlcFree","LOCALS",1)
+    SetInterrupt(TRUE)
+END
+
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",1)
+  Global("BGSE_UlcVaultRaised","MYAREA",0)
+  Name("bgse_ulc_fiend",Myself)
+THEN
+  RESPONSE #100
+    SetInterrupt(FALSE)
+    SetGlobal("BGSE_UlcVaultRaised","MYAREA",1)
+    CreateCreature("GHOUL",[1370.1120],S)
+    CreateCreature("GHOUL",[1448.1086],S)
+    CreateCreature("GHOUL",[1400.1062],S)
+    CreateCreature("GHOUL",[1336.1164],S)
+    SetInterrupt(TRUE)
+END
+
+// A top-of-script combat hook would bypass dormancy.
+IF
+  Global("BGSE_UlcVaultOpen","MYAREA",1)
+  Allegiance(Myself,ENEMY)
+  EEex_LuaTrigger("return BGSE_Claim and BGSE_Claim(EEex_LuaTrigger_Object,'auto','bgseulcv') or false")
+THEN
+  RESPONSE #100
+    EEex_LuaAction("if BGSE_Act then BGSE_Act(EEex_LuaAction_Object) end")
+END

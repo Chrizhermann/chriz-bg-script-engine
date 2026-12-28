@@ -29,7 +29,7 @@ M.POOLS={
         [1]=flex('SPWI112',1,'SPWI118','SPWI103'),
         [2]=flex('SPWI212',1,'SPWI204','SPWI226'),[5]=screen('SPWI503')},
     LENDAR={kit=0x800,[1]=flex('SPWI112',1,'SPWI103','SPWI118')},
-    OGREMA02={[1]=flex('SPWI103',1,'SPWI112','SPWI118')},
+    OGREMA02={[1]=flex('SPWI112',1,'SPWI103','SPWI118')},
     PRAT={[1]=flex('SPWI102',0,'SPWI114','SPWI118')},
     SAKUL={[1]=flex('SPWI121',1,'SPWI112','SPWI118')},
     CYTHAN={kit=0x800,[1]=flex('SPWI112',1,'SPWI118','SPWI103'),[5]=screen('SPWI503')},

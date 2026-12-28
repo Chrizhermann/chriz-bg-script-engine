@@ -1,0 +1,91 @@
+// Only the hint resets on entry. Opening either door releases both prisoners
+// for good, even if the party subsequently closes it.
+IF
+  OnCreation()
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcVaultHint","MYAREA",0)
+    Continue()
+END
+
+IF
+  Global("BGSE_UlcVaultSpawn","MYAREA",0)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcVaultSpawn","MYAREA",1)
+    CreateCreature("BGSEULCF",[1400.1164],S)
+    CreateCreature("CBULCWLF",[1295.1206],S)
+    Continue()
+END
+
+// The ARE script name and the eight-character WED ID are distinct.
+IF
+  Global("BGSE_UlcWestUp","MYAREA",0)
+  OR(2)
+    OpenState("Iron Grate 1",TRUE)
+    OpenState("BGSEGRT1",TRUE)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcVaultOpen","MYAREA",1)
+    SetGlobal("BGSE_UlcWestUp","MYAREA",1)
+    StaticStop("BGSEGRT1_BARS")
+    Continue()
+END
+
+IF
+  Global("BGSE_UlcEastUp","MYAREA",0)
+  OR(2)
+    OpenState("Iron Grate 2",TRUE)
+    OpenState("BGSEGRT2",TRUE)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcVaultOpen","MYAREA",1)
+    SetGlobal("BGSE_UlcEastUp","MYAREA",1)
+    StaticStop("BGSEGRT2_BARS")
+    Continue()
+END
+
+IF
+  Global("BGSE_UlcWestUp","MYAREA",1)
+  !OpenState("Iron Grate 1",TRUE)
+  !OpenState("BGSEGRT1",TRUE)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcWestUp","MYAREA",0)
+    StaticStart("BGSEGRT1_BARS")
+    Continue()
+END
+
+IF
+  Global("BGSE_UlcEastUp","MYAREA",1)
+  !OpenState("Iron Grate 2",TRUE)
+  !OpenState("BGSEGRT2",TRUE)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcEastUp","MYAREA",0)
+    StaticStart("BGSEGRT2_BARS")
+    Continue()
+END
+
+IF
+  Global("BGSE_UlcVaultHint","MYAREA",0)
+  Global("BGSE_UlcVaultOpen","MYAREA",0)
+  !OpenState("Iron Grate 1",TRUE)
+  !OpenState("Iron Grate 2",TRUE)
+  !OpenState("BGSEGRT1",TRUE)
+  !OpenState("BGSEGRT2",TRUE)
+  OR(6)
+    NearLocation(Player1,1386,1135,28)
+    NearLocation(Player2,1386,1135,28)
+    NearLocation(Player3,1386,1135,28)
+    NearLocation(Player4,1386,1135,28)
+    NearLocation(Player5,1386,1135,28)
+    NearLocation(Player6,1386,1135,28)
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_UlcVaultHint","MYAREA",1)
+    %bgse_growl%
+    %bgse_rasp%
+    DisplayString(Player1,%bgse_vault_hint%)
+    Continue()
+END

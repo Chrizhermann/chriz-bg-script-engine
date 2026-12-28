@@ -165,6 +165,9 @@ M.ORDERS={
     DENAK={leader=true},
     KAHRK={prep=false},
     SIL={leader=true},
+    -- Ulcaster and Firewine (BOSS-07).
+    BGSEULCF={prep=false},
+    OGREMA02={leader=true},
     SIRINE={},
 }
 

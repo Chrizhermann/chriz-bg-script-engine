@@ -14,7 +14,7 @@ for resref,o in pairs(encounters.ORDERS) do
     assert(orders.check(o),resref)
     count=count+1
 end
-assert(count==66)
+assert(count==68)
 for _,resref in ipairs({'TARNES','KARLAT','NEIRA','LAMALH','ZEELA','TELKA','MANEIR','MOLKAR','DRAKAR','HALACA','MORVIN'}) do
     local o=encounters.ORDERS[resref]
     assert(o.target=='protagonist' and o.bonus==encounters.LIGHT and not o.always,resref)
@@ -260,5 +260,25 @@ assert(#attacks==1 and attacks[1].resref=='BASILG2' and attacks[1].melee)
 target.protections={}
 assert(#choice.weaponOptions(battle)==2)
 groups=groups+1
+
+-- BOSS-07. Test the actual first-level lists, so a flex rule cannot silently
+-- refer to an absent second copy. Neither corridor attack can be rerolled.
+do
+    local book=encounters.orders()
+    assert(orders.check(book.BGSEULCF) and book.BGSEULCF.prep==false and not book.BGSEULCF.prebuff)
+    assert(orders.check(book.OGREMA02) and book.OGREMA02.leader==true)
+    local books=require('combat-intent.spellbooks')
+    assert(books.POOLS.LENDAR.kit==0x800 and not books.POOLS.BGSEULCF)
+    for name,first in pairs({
+        LENDAR={'SPWI112','SPWI112','SPWI118','SPWI103','SPWI114'},
+        OGREMA02={'SPWI112','SPWI112','SPWI118','SPWI114'},
+    }) do
+        local slots={first,{'SPWI217','SPWI217'},{'SPWI308','SPWI308','SPWI327'}}
+        local rolled=books.roll(name,slots,7,{SPWI103={level=1,spellType=1,school=1,abilities={{}}}})
+        assert(rolled[1][1]=='SPWI112' and rolled[1][2]=='SPWI103' and first[2]=='SPWI112')
+        for level=2,3 do assert(table.concat(rolled[level])==table.concat(slots[level])) end
+    end
+    groups=groups+1
+end
 
 return groups
