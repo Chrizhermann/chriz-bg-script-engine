@@ -160,12 +160,17 @@ function M.classify(row,custom)
     local span=spanOf(p,b,cfg)
     if span<cfg.minShortSeconds then return nil,'too-short' end
     local phase=span>=cfg.longSeconds and 'long' or 'short'
+    local immune=p and p.immuneBy
+    local screen=row.resref=='SPWI510' and immune and
+        ((immune.opcodes and immune.opcodes[58]) or
+         (immune.spells and (immune.spells.SPWI513B or immune.spells.CBHDSRM)))
     local level=number(row.level) and row.level or number(spell.level) and spell.level or 1
     return {
         resref=row.resref,
         list=row.list,
         level=level,
         phase=phase,
+        from=screen and 4 or 1,
         point=point,
         span=span,
         priority=priorityOf(spell,p,b,level,span),
@@ -269,7 +274,7 @@ function M.select(input)
             if type(row)=='table' and type(row.resref)=='string' and not seen[row.resref] and
                 not skippedByOrders(input.orders,input.area,row.resref) then
                 local info=M.classify(row,cfg)
-                if info and info.phase=='long' and not alreadyActive(caster,row.resref,info) then
+                if info and diff>=info.from and info.phase=='long' and not alreadyActive(caster,row.resref,info) then
                     info.free=true
                     seen[row.resref]=true
                     longPool[#longPool+1]=info
@@ -282,7 +287,7 @@ function M.select(input)
             row.usable~=false and not seen[row.resref] then
             if not skippedByOrders(input.orders,input.area,row.resref) then
                 local info=M.classify(row,cfg)
-                if info and not alreadyActive(caster,row.resref,info) then
+                if info and diff>=info.from and not alreadyActive(caster,row.resref,info) then
                     seen[row.resref]=true
                     if info.phase=='long' and maxLong>0 then longPool[#longPool+1]=info
                     elseif info.phase=='short' and maxShort>0 then shortPool[#shortPool+1]=info end

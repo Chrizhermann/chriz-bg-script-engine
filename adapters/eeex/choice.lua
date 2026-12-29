@@ -616,6 +616,11 @@ function M.orderBook(t)
         if not ok then return nil,k..': '..tostring(bad) end
         book[k:upper()]=o
     end
+    -- An area saved before the party reaches the encounter has * in
+    -- place of the first letter. Keep the same orders after loading it.
+    for _,name in ipairs({'BASSIL','MUTAMI','BAERIN','DENAK','KAHRK','SIL','SIRINE'}) do
+        book['*'..name:sub(2)]=book[name]
+    end
     return book
 end
 
@@ -1325,6 +1330,7 @@ function M.new(g,options)
     -- What the creature has ready: its spells with their classification, and the items it can
     -- drink or use from its quick slots and backpack.
     local function book(sprite)
+        if g.BGSE_RollSpellbook then g.BGSE_RollSpellbook(sprite) end
         local snapshot,err=creature.read(g,sprite,reader)
         if not snapshot then return nil,err end
         local rows={}
@@ -2874,6 +2880,7 @@ function M.new(g,options)
         local cachedLoadout=opener.loadouts[id]
         if cachedLoadout~=nil then return cachedLoadout or nil end
         if not snapshot then
+            if g.BGSE_RollSpellbook then g.BGSE_RollSpellbook(sprite) end
             snapshot=creature.read(g,sprite,reader)
             if not snapshot then return nil end
         end
@@ -3507,6 +3514,7 @@ function M.new(g,options)
         known[id]=true
         local sprite=get(id)
         if not sprite then return decline('no-sprite') end
+        if g.BGSE_RollSpellbook then g.BGSE_RollSpellbook(sprite) end
         judge(tick)
         if not frozen(id) and opener.shortReady(id) then
             opener.checkContingencies(sprite,id,family,tick)

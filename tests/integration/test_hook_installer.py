@@ -2683,3 +2683,648 @@ def test_boss04_silent_duo_and_stalker(boss04) -> None:
     for ally in ('SLYTHE', 'KRYSTIN'):
         assert f'EXISTS("{ally}")' in area and f'ALLEGIANCE("{ally}",ENEMY)' in scripts['BGSESTLS']
     assert 'ENEMY()' in scripts['BGSESTLS']
+
+
+THAYANS = {
+    'DENAK': (7, 42, 0x0080, ['114 118 118 112', '215 224 212', '309 302', '407']),
+    'DIANA': (6, 36, 0x0800, ['103 112 112 118', '211 212', '304 303']),
+    'BRENDA': (5, 30, 0x1000, ['106 119 119 112', '205 212', '313']),
+    'LASALA': (5, 30, 0x2000, ['116 112 112 104', '204 212', '312']),
+}
+
+
+def _wilderness(root, area, edited):
+    out, src = root / 'override', root / 'fixture'
+    (out / 'ACTION.IDS').write_text(ACTION + '58 SpellRES(S:RES*,O:Target*)\n472 EEex_LuaAction(S:Chunk*)\n')
+    (out / 'TRIGGER.IDS').write_text(TRIGGER + '0x4023 IsValidForPartyDialogue(O:Creature*)\n'
+                                    '0x410E EEex_LuaTrigger(S:Chunk*)\n')
+    (out / 'STATE.IDS').write_text(IDS['STATE'] + '16 STATE_INVISIBLE\n4194304 STATE_IMPROVEDINVISIBILITY\n')
+    (out / 'THAC0.2DA').write_text('2DA V1.0\n0\n  1 2 3 4 5 6 7\nMAGE 20 20 20 19 19 19 18\n')
+    (out / 'SAVEWIZ.2DA').write_text('2DA V1.0\n0\n  1 2 3 4 5 6 7\nDEATH 14 14 14 14 14 13 13\n'
+                                    'WANDS 11 11 11 11 11 9 9\nPOLY 13 13 13 13 13 11 11\n'
+                                    'BREATH 15 15 15 15 15 13 13\nSPELL 12 12 12 12 12 10 10\n')
+    (src / f'{area}.baf').write_text('IF True() THEN RESPONSE #100 SetGlobal("Story","GLOBAL",1) END\n')
+    dlg = ['BEGIN ~DENAK~']
+    for i in range(5):
+        trigger = 'WEIGHT #0 ~IsValidForPartyDialogue("EDWIN")~' if i == 3 else '~False()~'
+        action = 'Enemy()' if edited else 'EscapeArea()'
+        extra = 'IF ~~ THEN DO ~NoAction()~ EXIT' if edited and i == 3 else ''
+        dlg.append(f'IF {trigger} THEN BEGIN {i}\n SAY ~Line {i}~\n IF ~~ THEN DO ~{action}~ EXIT\n{extra}\nEND')
+    (src / 'denak.d').write_text('\n'.join(dlg))
+    (src / 'wilderness.tp2').write_text('BACKUP ~fixture/wild-backup~\nAUTHOR ~Test~\nBEGIN ~Wilderness~\n'
+                                        f'COMPILE ~fixture/{area}.baf~ ~fixture/denak.d~\n')
+    _run(root, 'fixture/wilderness.tp2', '--force-install-list', '0')
+    for name in ('AROW02 AROW05 AROW11 HELM01 BOW04 BOW05 COMPB05 SIRINE1 POTN09 POTN18 PLAT01').split():
+        (out / f'{name}.ITM').write_bytes(_itm_file())
+    # Real resources are never part of this game. Include the earlier casters' other levels too.
+    for code in set(re.findall(r'SP(?:WI|PR)\d{3}', (ROOT / 'bgse/encounters.tpa').read_text(encoding='utf-8'))):
+        if code != 'SPWI510' and not (edited and code in ('SPPR323', 'SPPR520', 'SPPR250')):
+            (out / f'{code}.spl').write_bytes(_spl(1 if code.startswith('SPWI') else 2, opcode=17))
+    (out / 'DW#MS0.SPL').write_bytes(_spl(4))
+    if not edited:
+        (out / 'DW#MS4.SPL').write_bytes(_spl(4))
+
+    def actor(name, book=None, items=(), effects=(), cls=1):
+        data = _book_cre(book or {}, items=items, name=name)
+        data = _patch_cre(data, hp=1 if edited else 91, level=18, cls=cls, effs=effects,
+                          scripts=['DW#SHDLG', '', '', '', 'B-HKMAG'])
+        (out / f'{name}.CRE').write_bytes(data)
+
+    for name in THAYANS:
+        actor(name, {(1, 4): ['SPWI408', 'SPWI406'], (1, 5): ['SPWI508'] * 3, (1, 8): ['ODD'],
+                     (2, 1): ['DW#MS88' if edited else 'DW#MS0', 'STORY']}, effects=[_fx_v1(42)])
+    for name in 'KYSUS REZDAN DAVAEO NAAMAN CYTHAN KRYSTI SHALDR GALDOR SEMAJ'.split():
+        actor(name, {(1, 5): ['SPWI521', 'SPWI520', 'SPWI504', 'SPWI505']
+               if name == 'KYSUS' and not edited else ['SPWI508'] * 2})
+    actor('BASSIL', {(0, 5): ['SPPR517'], (0, 6): ['EXTRA']}, cls=3)
+    actor('MUTAMI', {(1, 1): ['SPWI116'] * 3, (1, 5): ['EXTRA']})
+    gear = [('HELM01', None), ('POTN09', None)]
+    actor('KIRIAN', items=gear + [('SCRL69', 18), ('SCRL76', 19), ('SCRL78', 20)])
+    actor('LINDIN', items=gear)
+    actor('PETER', items=[('POTN26', 18), ('POTN13', 19), ('POTN18', None), ('POTN09', None), ('PLAT01', None)])
+    actor('BAERIN', items=[('BOW04', None), ('HELM01', None), ('AROW11', None), ('AROW02', 13), ('AROW02', 14)])
+    actor('KAHRK', {(2, 1): ['DW#MS13']}, [('DW#UDKAK', 9), ('DW#KAKAT', 22), ('MAGE06', 4)],
+          [_fx_v1(233, p1=1, p2=94), _fx_v1(42)], cls=126)
+    actor('SIL', items=[('SIRINE1', 9), ('COMPB05', 10), ('AROW05', 13), ('BOW05', 21)],
+          effects=[_fx_v1(233, p1=1, p2=0x10069 if edited else 105)])
+    actor('SIRINE', items=[('COMPB05', 9), ('SIRINE1', 10), ('BOW05', None)])
+    (out / 'AROW03.ITM').write_bytes(_itm_file())
+    for name in ('OSMADI', 'CORSONE'):
+        actor(name, {(0, 4): ['SPPR406', 'SPPR406']}, cls=11)
+
+
+@pytest.mark.parametrize('variant', ['ward', 'selector', 'redirect', 'missing', 'no-header', 'wrong-ward',
+                                     'casting-ward', 'casting-selector'])
+def test_boss06_wilderness(tmp_path, variant):
+    real = variant in ('ward', 'redirect', 'casting-ward')
+    edited = variant in ('selector', 'redirect', 'missing')
+    area = 'AR3500' if edited else 'BG3500'
+    _fake_game(tmp_path, game='bgee' if edited else 'eet')
+    _wilderness(tmp_path, area, edited)
+    spl = bytearray(_spl(1, opcode=101, parameter2=58 if variant != 'wrong-ward' else 59))
+    if variant == 'selector':
+        spl = _spl(1, opcode=214, extra=[(101, 1, 58, 0, 300, '')])
+    if variant == 'redirect':
+        spl = _spl(1, opcode=17, extra=[(206, 1, 0, 0, 300, 'CBHDSRM')])
+    if variant in ('casting-ward', 'casting-selector'):
+        selector = variant == 'casting-selector'
+        spl = bytearray(_spl(1, opcode=214 if selector else 206,
+                             extra=[(101, 1, 58 if selector else 5, 0, 300, '')]))
+        struct.pack_into('<HH', spl, 0x6e, 0, 1)
+        struct.pack_into('<HH', spl, 0x72 + 0x1e, 1, 1)
+        struct.pack_into('8s', spl, 0x9a + 0x14, b'SPWI513B')
+    if variant == 'no-header':
+        struct.pack_into('<H', spl, 0x68, 0)
+    if variant != 'missing':
+        (tmp_path / 'override/SPWI510.SPL').write_bytes(spl)
+    before = _snapshot(tmp_path)
+    output = _install(tmp_path, '--force-install-list', '0')
+    assert 'SUCCESSFULLY INSTALLED' in output and 'ERROR' not in output, output
+    files = _snapshot(tmp_path)
+    actors = {Path(k).stem.upper(): data for k, data in files.items() if k.endswith('.cre')}
+    bassil = actors['BASSIL']
+    assert bassil[0x23b] == 16 and b'SPPR517' not in bassil and b'EXTRA' not in bassil
+    _assert_book(bassil, ['SPPR102 SPPR113 SPPR109 SPPR111 SPPR101 SPPR108',
+                          'SPPR211 SPPR208 SPPR208 SPPR208 SPPR214 SPPR201',
+                          ('SPPR304' if edited else 'SPPR323') + ' SPPR314 SPPR316 SPPR301',
+                          'SPPR405 SPPR403 SPPR416', 'SPPR512 ' + ('SPPR503' if edited else 'SPPR520')], 0)
+    assert [fx[2:4] for fx in _cre_effects_v1(bassil) if fx[0] == 62] == [(1, 4)]
+    assert sorted(fx[2:4] for fx in _cre_effects_v1(actors['MUTAMI']) if fx[0] == 42) == [(1, 4), (2, 2)]
+    assert struct.unpack_from('<HH', actors['MUTAMI'], 0x24) == (32, 32)
+    _assert_book(actors['MUTAMI'], ['SPWI112 SPWI112 SPWI118 SPWI106 SPWI114',
+                                    'SPWI212 SPWI212 SPWI211 SPWI220 SPWI205', 'SPWI302 SPWI311 SPWI312 SPWI317'])
+    slots = {name: _items_of(data) for name, data in actors.items()}
+    assert actors['KIRIAN'][0x23a] == 16 and slots['KIRIAN'][0] == 'HELM01'
+    assert [slots['KIRIAN'][i] for i in (18, 19, 20, 21)] == ['SCRL69', 'SCRL76', 'SCRL78', 'POTN09']
+    assert actors['PETER'][0x23b] == 15
+    assert [slots['PETER'][i] for i in (1, 18, 19, 20, 21)] == ['PLAT01', 'POTN26', 'POTN13', 'POTN09', 'POTN18']
+    assert [len(_book_of(actors['PETER'])[0][0, i]) for i in (1, 2, 3)] == [5, 4, 1]
+    assert slots['LINDIN'] == {0: 'HELM01', 20: 'POTN09'}
+    assert slots['BAERIN'] == {0: 'HELM01', 9: 'BOW04', 13: 'AROW11', 14: 'AROW02', 15: 'AROW02'}
+    for i, res, count in [(13, 'AROW11', 30), (14, 'AROW02', 20), (15, 'AROW02', 20)]:
+        _assert_droppable(actors['BAERIN'], i, res, count)
+    for name, (level, hp, kit, rows) in THAYANS.items():
+        data = actors[name]
+        assert data[0x234:0x237] == bytes([level, 1, 1])
+        assert struct.unpack_from('<I', data, 0x244)[0] == kit << 16
+        assert struct.unpack_from('<HH', data, 0x24) == (hp, hp)
+        assert data[0x52] == (18 if level == 7 else 19)
+        assert data[0x54:0x59] == bytes([14, 11, 13, 15, 12] if level == 5 else [13, 9, 11, 13, 10])
+        _assert_book(data, [' '.join('SPWI' + n for n in row.split()) for row in rows])
+        assert set(_book_of(data)[0]) == {(1, i + 1) for i in range(len(rows))} | {(2, 1)}
+        assert _book_of(data)[0][2, 1] == ['STORY']
+        assert not any(x[0] == 42 for x in _cre_effects_v1(data))
+        assert all(ref not in data for ref in (b'SPWI408', b'SPWI406', b'DW#MS', b'EXTRA', b'ODD'))
+    denak = files['override/denak.dlg']
+    states = struct.unpack_from('<I', denak, 0xc)[0]
+    assert struct.unpack_from('<I', denak, states + 3 * 16 + 8)[0] == 2
+    dialog = _decompile_dlg(tmp_path, 'denak')
+    assert 'IsValidForPartyDialogue("EDWIN")' in dialog and 'THEN BEGIN 4' in dialog
+    for who in ('BRENDAN', 'LASALA', 'DIANA'):
+        for action in ('EscapeArea', 'Enemy'):
+            assert f'ActionOverride("{who}",{action}())' in dialog
+    tlk = (tmp_path / 'lang/en_us/dialog.tlk').read_bytes()
+    assert b'Very well. Leave in peace while Edwin vouches for you.' in tlk
+    assert "Edwin's ties to Thay won't save you today — defend yourselves!".encode() in tlk
+    kahrk = actors['KAHRK']
+    assert kahrk[0x248:0x260].startswith(b'DW#SHDLGBGSEKAHR') and kahrk[0x273] == 126
+    assert kahrk[0x234:0x237] == bytes([12, 12, 1]) and kahrk[0x238] == 19
+    assert struct.unpack_from('<I', kahrk, 0x244)[0] == 0x08000000
+    assert kahrk[0x52:0x54] == bytes([9, 3]) and struct.unpack_from('<HH', kahrk, 0x24) == (103, 103)
+    assert slots['KAHRK'] == {9: 'DW#UDKAK', 22: 'DW#KAKAT'} and b'MAGE06' not in kahrk
+    assert _proficiencies(kahrk) == {(94, 4), (113, 2)}
+    assert not any(x[0] == 42 for x in _cre_effects_v1(kahrk))
+    assert _book_of(kahrk)[0][2, 1] == ['DW#MS0' if edited else 'DW#MS4']
+    _assert_book(kahrk, ['SPWI112 SPWI112 SPWI114 SPWI118', 'SPWI212 SPWI212 SPWI219 SPWI204',
+                         'SPWI302 SPWI311 SPWI304 SPWI308', 'SPWI408 SPWI429 SPWI406 SPWI402',
+                         'SPWI505 SPWI503 SPWI523 ' + ('SPWI510' if real else 'SPWI503'), 'SPWI615 SPWI613 SPWI611'])
+    for name, count in zip('KYSUS REZDAN DAVAEO NAAMAN CYTHAN KRYSTI SHALDR GALDOR SEMAJ KAHRK'.split(),
+                           [2 if edited else 4, 2, 4, 2, 4, 5, 5, 3, 5, 4]):
+        fifth = _book_of(actors[name])[0][1, 5]
+        assert len(fifth) == count and fifth.count('SPWI510') == int(real), (name, fifth)
+    scripts = _decompile(tmp_path, ['bgsekahr', area])
+    assert 'BGSE_ScaleItems' in scripts[area] and 'BAERIN' in scripts[area] and 'Story' in scripts[area]
+    plan = scripts['BGSEKAHR']
+    assert ('SPWI510' in plan) == real and plan.index('BGSE_Claim') > plan.index('SPWI613')
+    for marker in ['SPWI505', 'SPWI408', 'SPWI212', 'SPWI611', 'BGSE_RollSpellbook', 'RunAwayFromNoLeaveArea']:
+        assert marker in plan
+    assert actors['SIL'][0x52] == 11 and actors['SIL'][0x23c] == 18 and _proficiencies(actors['SIL']) == {(105, 2)}
+    assert slots['SIL'] == {9: 'COMPB05', 10: 'SIRINE1', 13: 'AROW05'}
+    assert (b'SPPR250' in actors['SIL']) == (not edited)
+    assert slots['SIRINE'] == {9: 'COMPB05', 10: 'SIRINE1'} and b'BOW05' not in actors['SIRINE']
+    for name, spells in [('OSMADI', ['SPPR419', 'SPPR410']), ('CORSONE', ['SPPR410', 'SPPR402'])]:
+        assert Counter(_book_of(actors[name])[0][0, 4]) == Counter(spells) and b'SPPR406' not in actors[name]
+    assert files['override/arow03.itm'] == before['override/arow03.itm']
+    if variant == 'ward':
+        _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+        assert _snapshot(tmp_path) == files
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+
+
+# BOSS-07. Synthetic maps in the tour's layout, plus a reordered layout
+# with preexisting doors, nested pointers and nonempty optional sections.
+_VAULT_TABLES = {
+    'actors': (0x54, 0x58, 'H', 0x110), 'regions': (0x5c, 0x5a, 'H', 0xc4),
+    'spawns': (0x60, 0x64, 'I', 0xc8), 'entrances': (0x68, 0x6c, 'I', 0x68),
+    'containers': (0x70, 0x74, 'H', 0xc0), 'items': (0x78, 0x76, 'H', 20),
+    'verts': (0x7c, 0x80, 'H', 4), 'ambients': (0x84, 0x82, 'H', 0xd4),
+    'variables': (0x88, 0x8c, 'I', 0x54), 'doors': (0xa8, 0xa4, 'I', 0xc8),
+    'anims': (0xb0, 0xac, 'I', 0x4c), 'tiled': (0xb8, 0xb4, 'I', 0x68),
+    'explored': (0xa0, 0x9c, 'I', 1), 'songs': (0xbc, None, None, 0x90),
+    'rest': (0xc0, None, None, 0xe4), 'notes': (0xc4, 0xc8, 'I', 0x34),
+    'projectiles': (0xcc, 0xd0, 'I', 0x1c),
+}
+_GRATES = [
+    ((1184, 1140, 1264, 1188), (1160, 1158, 1288, 1170),
+     [(74, 95), (74, 96), (74, 97), (75, 95), (75, 96), (75, 97), (76, 95),
+      (76, 96), (76, 97), (77, 96), (77, 97), (77, 98), (78, 97), (78, 98)]),
+    ((1376, 1248, 1456, 1296), (1352, 1254, 1480, 1302),
+     [(86, 106), (87, 105), (87, 106), (87, 107), (88, 105), (88, 106),
+      (88, 107), (89, 104), (89, 105), (89, 106), (90, 106)]),
+]
+
+
+def _vault_area(area, edited):
+    data = bytearray(0x11c)
+    struct.pack_into('<8s8s', data, 0, b'AREAV1.0', area.encode())
+    struct.pack_into('<8s', data, 0x94, area.encode())
+    counts = dict(zip(_VAULT_TABLES, (5, 4, 8, 1, 8, 23, 313, 0, 0, 0, 56, 0, 0, 1, 1, 0, 0)))
+    if edited:
+        counts.update(actors=7, verts=9, doors=1, anims=2, notes=1, projectiles=1,
+                      ambients=1, variables=1, tiled=1, explored=27)
+        order = ['doors', 'anims', 'verts'] + [n for n in counts if n not in ('doors', 'anims', 'verts')]
+    else:
+        order = [n for n in counts if n not in ('ambients', 'variables', 'doors', 'tiled')]
+    for name in order:
+        field, quantity, fmt, stride = _VAULT_TABLES[name]
+        struct.pack_into('<I', data, field, len(data))
+        if quantity:
+            struct.pack_into('<' + fmt, data, quantity, counts[name])
+        data += bytes(counts[name] * stride)
+    if not edited:
+        for field in (0x84, 0x88, 0xa8, 0xb8):
+            struct.pack_into('<I', data, field, 0x17f0)
+        assert len(data) == 12008 and _u32(data, 0xb0) == 0x1cd4 and _u32(data, 0xc0) == 0x2e04
+    target = _u32(data, 0x54) + (4 if edited else 1) * 0x110
+    struct.pack_into('<HH', data, target + 0x20, 1295, 1206)
+    struct.pack_into('<I', data, target + 0x40, 0x1234 if edited else 0xffffff)
+    struct.pack_into('<8s', data, target + 0x80, b'DW#ULCWO' if edited else b'dw#ulcwo')
+    struct.pack_into('<I', data, _u32(data, 0x54) + 0x40, 0xffffff)
+    struct.pack_into('<8s', data, _u32(data, 0xb0), b'OLDLIGHT')
+    struct.pack_into('<8s', data, _u32(data, 0x70), b'Old pile')
+    if edited:
+        struct.pack_into('<8s', data, _u32(data, 0xa8) + 32, b'OLDDOOR')
+        nested = _book_cre({}, name='Stored')
+        struct.pack_into('<II', data, _u32(data, 0x54) + 0x88, len(data), len(nested))
+        data += nested
+        struct.pack_into('<IH', data, _u32(data, 0xcc) + 8, len(data), 0x108)
+        data += b'F' * 0x108
+    return data
+
+
+def _u32(data, at):
+    return struct.unpack_from('<I', data, at)[0]
+
+
+def _vault_wed(edited):
+    # In the second variant, even the overlay and secondary headers move.
+    layers, doors = (2, 1) if edited else (5, 0)
+    w, h = (10, 7) if edited else (37, 26)
+    table = 0x20 if edited else 0xac
+    ovl = 0x20 + doors * 26 if edited else 0x20
+    secondary = ovl + layers * 24
+    data = bytearray(secondary + 20)
+    grid = len(data)
+    for i in range(w * h):
+        data += struct.pack('<HHH4x', i, 1, 0xffff)
+    dtile = len(data)
+    data += bytes(2 * doors)
+    lookup = len(data)
+    data += b''.join(struct.pack('<H', i) for i in range(w * h))
+    walls = len(data)
+    data += struct.pack('<HH', 0, 1) * (((w + 9) // 10) * ((2 * h + 14) // 15))
+    polys = len(data)
+    n = 1 if edited else 144
+    data += struct.pack('<II10x', 0, 4) * (n + 2 * doors)
+    indices = len(data)
+    data += bytes(2 if edited else 448)
+    verts = len(data)
+    data += struct.pack('<8H', 4, 5, 7, 6, 8, 1, 4, 2)
+    if not edited:
+        data += bytes(17976 - len(data))
+        assert (grid, dtile, walls, polys, verts) == (0xac, 0x2640, 0x2dc4, 0x2e04, 0x39e4)
+    struct.pack_into('<8s6I', data, 0, b'WED V1.3', layers, doors, ovl, secondary, table, dtile)
+    struct.pack_into('<5I', data, secondary, n, polys, verts, walls, indices)
+    for i in range(layers):
+        struct.pack_into('<HH8s4xII', data, ovl + 24 * i, w if not i else 0, h if not i else 0,
+                         b'DUNGEON', grid if not i else lookup, lookup if not i else walls)
+    if edited:
+        struct.pack_into('<8s5HII', data, table, b'OLDDOOR', 1, 0, 1, 1, 1, polys + 18, polys + 36)
+    return data
+
+
+def _boss07_game(root, game, edited):
+    _fake_game(root, game=game)
+    out = root / 'override'
+    area = 'AR3901' if game == 'bgee' else 'BG3901'
+    (out / 'ACTION.IDS').write_text(ACTION + '472 EEex_LuaAction(S:Chunk*)\n'
+        '213 StaticStart(O:Object*)\n214 StaticStop(O:Object*)\n153 ChangeEnemyAlly(O:Object*,I:Value*EA)\n'
+        '340 PlaySound(S:Sound*)\n341 DisplayString(O:Object*,I:StrRef*)\n342 StartRainNow()\n343 DayNight(I:Time*)\n')
+    (out / 'TRIGGER.IDS').write_text(TRIGGER + '0x410E EEex_LuaTrigger(S:Chunk*)\n'
+        '0x4023 DifficultyLT(I:Amount*Difflev)\n0x0036 OnCreation()\n')
+    (out / 'SPELL.IDS').write_text(IDS['SPELL'] + '1214 CLERIC_DRAW_UPON_HOLY_MIGHT\n'
+        '1314 CLERIC_UNHOLY_BLIGHT\n1416 CLERIC_CLOAK_OF_FEAR\n3999 RESTORE_FULL_HEALTH\n')
+    scripts = {'DW#ICHAR': 'StartRainNow() DayNight(0) ReallyForceSpell(Myself,RESTORE_FULL_HEALTH) '
+                             'ReallyForceSpellRES("dw#ichar",Player1)',
+               'SHARED': 'SetGlobal("OldGroup","LOCALS",1)', 'WTASIGHT': 'AttackOneRound(Player1)'}
+    if not edited:
+        scripts.update({area: 'SetGlobal("OldArea","MYAREA",1)', 'DW#MG214': 'AttackOneRound(Player1)',
+                        'DW2MP2GE': 'AttackOneRound(Player1)'})
+    fixture = root / 'fixture'
+    for name, actions in scripts.items():
+        (fixture / f'{name}.baf').write_text(f'IF True() THEN RESPONSE #100 {actions} END\n')
+    (fixture / 'vault.tp2').write_text('BACKUP ~fixture/vault~\nAUTHOR ~BGSE~\nBEGIN ~Vault~\n' +
+                                      ''.join(f'COMPILE ~fixture/{n}.baf~\n' for n in scripts))
+    _run(root, 'fixture/vault.tp2', '--force-install-list', '0')
+    (out / f'{area}.ARE').write_bytes(_vault_area(area, edited))
+    (out / f'{area}.WED').write_bytes(_vault_wed(edited))
+    for name in ('WOLFVA1', 'IMMUNE1', 'RING95', 'BLUN03', 'MINHP1'):
+        (out / f'{name}.itm').write_bytes(_itm_file())
+    if not edited:
+        for name in ('WOLF08', 'ABISH01'):
+            (out / f'{name}.wav').write_bytes(b'RIFF')
+        (out / 'SPPR314.spl').write_bytes(_spl(2))
+    for code in '103 112 114 118 205 211 212 217 224 302 308 312 317 327 401 406 408 430'.split():
+        if not (edited and code in ('327', '430')):
+            (out / f'SPWI{code}.spl').write_bytes(_spl(1))
+    for name in ('ICHARY', 'GHOUL', 'OGREMA', 'WOLFVA01', 'LENDAR', 'OGREMA02'):
+        if edited and name == 'OGREMA':
+            continue
+        items = [('WOLFVA1', 9), ('IMMUNE1', 4), ('RING95', 5)] if name == 'WOLFVA01' else [('JUNK', 11)]
+        if name == 'ICHARY' and not edited:
+            items = [('BLUN03', 9), ('MINHP1', 6), ('IMMUNE1', 5), ('RING99', 4)]
+        src = _book_cre({(1, 7): ['EXTRA'], (2, 1): ['DONOR']} if edited else {}, items=items, name=name)
+        scripts = ['' if edited else 'SHARED', 'DIALOG', '', '', 'WTASIGHT']
+        cre = bytearray(_patch_cre(src, cls=126, hp=3, thac0=20, scripts=scripts, effs=[_fx_v1(42)] if edited else []))
+        struct.pack_into('<8s', cre, 0x2cc, b'OGRMA3')
+        if not edited:
+            cre = _with_effect(cre, 326, 'OTHER')
+        (out / f'{name}.cre').write_bytes(cre)
+    return area
+
+
+@pytest.mark.parametrize('game', ['eet', 'bgee'])
+def test_boss07_ulcaster_and_firewine(tmp_path, game):
+    edited = game == 'bgee'
+    area = _boss07_game(tmp_path, game, edited)
+    before = _snapshot(tmp_path)
+    output = _install(tmp_path, '--force-install-list', '0')
+    assert 'SUCCESSFULLY INSTALLED' in output and 'ERROR' not in output and 'WARNING' not in output, output
+    files = _snapshot(tmp_path)
+    assert 'override/bgsegrt.bam' in files, output
+    _check_vault_area(files, before, area, edited)
+    _check_vault_wed(files, before, area)
+    _check_boss07_actors(files, edited)
+    assert files['override/blun03.itm'] == before['override/blun03.itm']
+    _check_boss07_scripts(tmp_path, area, edited)
+    _install(tmp_path, '--force-uninstall-list', '0', '--force-install-list', '0')
+    assert _snapshot(tmp_path) == files
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+
+
+def _area_sections(data):
+    assert data[:8] == b'AREAV1.0'
+    spans = [(0, 0x11c)]
+    tables = {}
+    for name, (field, quantity, fmt, stride) in _VAULT_TABLES.items():
+        start = _u32(data, field)
+        count = struct.unpack_from('<' + fmt, data, quantity)[0] if quantity else 1
+        end = start + count * stride
+        assert 0x11c <= start <= end <= len(data), name
+        tables[name] = data[start:end]
+        if count:
+            spans.append((start, end))
+    for offset in range(0, len(tables['actors']), 0x110):
+        start, size = struct.unpack_from('<II', tables['actors'], offset + 0x88)
+        if size:
+            assert data[start:start + 8] == b'CRE V1.0'
+            spans.append((start, start + size))
+    for offset in range(0, len(tables['projectiles']), 0x1c):
+        start, size = struct.unpack_from('<IH', tables['projectiles'], offset + 8)
+        assert data[start:start + size] == b'F' * size
+        spans.append((start, start + size))
+    spans.sort()
+    assert spans[-1][1] == len(data)
+    assert all(end == start for (_, end), (start, _) in zip(spans, spans[1:])), spans
+    return tables
+
+
+def _check_vault_area(files, before, area, edited):
+    key = f'override/{area.lower()}.are'
+    old, new = before[key], files[key]
+    assert len(new) == len(old) + 41 * 4 + 2 * (0xc8 + 0x4c)
+    assert new[8:16].rstrip(b'\0') == new[0x94:0x9c].rstrip(b'\0') == area.encode()
+    initial, tables = _area_sections(old), _area_sections(new)
+    if not edited:
+        assert (_u32(new, 0xa8), _u32(new, 0xb0)) == (0x1d78, 0x1f08)
+        assert [_u32(new, f) for f in (0x84, 0x88, 0xb8)] == [0x17f0] * 3
+    extra = {'doors': 400, 'verts': 164, 'anims': 152}
+    for name, prev in initial.items():
+        assert len(tables[name]) == len(prev) + extra.get(name, 0), name
+        if name not in ('actors', 'projectiles'):
+            assert tables[name].startswith(prev), name
+    actors = bytearray(initial['actors'])
+    wolf = actors.upper().index(b'DW#ULCWO') - 0x80
+    struct.pack_into('<I', actors, wolf + 0x40, 0)
+    if edited:
+        struct.pack_into('<I', actors, 0x88, _u32(actors, 0x88) + 716)
+    assert tables['actors'] == actors
+    points = list(struct.iter_unpack('<HH', tables['verts']))
+    first = len(initial['verts']) // 4
+    for i, (box, dest, cells) in enumerate(_GRATES, 1):
+        door = len(initial['doors']) + (i - 1) * 0xc8
+        d = tables['doors'][door:door + 0xc8]
+        assert d[:32].rstrip(b'\0') == f'Iron Grate {i}'.encode()
+        assert d[32:40] == f'BGSEGRT{i}'.encode()
+        assert struct.unpack_from('<IIHHI', d, 0x28) == (0x202, first, 4, 4, first + 4)
+        assert struct.unpack_from('<8H', d, 0x38) == box * 2
+        x, y, right, bottom = box
+        assert points[first:first + 8] == [(right, bottom), (x, bottom), (x, y), (right, y)] * 2
+        assert struct.unpack_from('<IHHI', d, 0x48) == (first + 8, 0, len(cells), first + 8)
+        assert points[first + 8:first + 8 + len(cells)] == cells
+        first += 8 + len(cells)
+        assert struct.unpack_from('<HH', d, 0x54) == (60, 4) and _u32(d, 0x68) == 30
+        assert not any(d[0x6c:0x88])
+        assert struct.unpack_from('<II4HI', d, 0x88) == (35, 35, *dest, 0xffffffff)
+        at = len(initial['anims']) + (i - 1) * 0x4c
+        anim = tables['anims'][at:at + 0x4c]
+        assert anim[:32].rstrip(b'\0') == f'BGSEGRT{i}_BARS'.encode()
+        assert struct.unpack_from('<HHI8sHHI', anim, 32) == (x + 40, y + 24, 0xffffffff, b'BGSEGRT\0', 0, 0, 0x41)
+    assert first == len(points)
+    bam = files['override/bgsegrt.bam']
+    assert bam == (ROOT / 'bgse/assets/bgsegrt.bam').read_bytes()
+    assert struct.unpack_from('<8sHBB', bam) == (b'BAM V1  ', 1, 1, 0)
+    frame, palette, lookup = struct.unpack_from('<III', bam, 12)
+    w, h, cx, cy, offset = struct.unpack_from('<HHhhI', bam, frame)
+    assert (w, h, cx, cy) == (96, 96, 48, 92) and offset & 0x80000000
+    assert struct.unpack_from('<HH', bam, frame + 12) == (1, 0)
+    assert _u32(bam, palette) == 0x00ff00 and palette + 1024 == lookup
+    assert struct.unpack_from('<H', bam, lookup) == (0,)
+    pixels = bam[offset & 0x7fffffff:]
+    assert len(pixels) == w * h and 0 < pixels.count(0) < len(pixels)
+
+
+def _check_vault_wed(files, before, area):
+    key = f'override/{area.lower()}.wed'
+    old, new = before[key], files[key]
+    assert new[:8] == b'WED V1.3' and len(new) == len(old) + 52
+    layers, doors, ovl, sec, table, tiles = struct.unpack_from('<6I', new, 8)
+    assert doors == _u32(old, 12) + 2 and table == _u32(old, 24)
+    at = table + (doors - 2) * 26
+    for i in range(2):
+        assert struct.unpack_from('<8s5HII', new, at + 26 * i) == (f'BGSEGRT{i+1}'.encode(), 1, 0, 0, 0, 0, 0, 0)
+    # Reverse only the specified relocations, then require the exact old WED.
+    restored = bytearray(new[:at] + new[at + 52:])
+    struct.pack_into('<I', restored, 12, doors - 2)
+    fields = [16, 20, 28] + [_u32(old, 20) + i for i in (4, 8, 12, 16)]
+    fields.extend(_u32(old, 16) + 24 * i + j for i in range(layers) for j in (16, 20))
+    fields.extend(table + 26 * i + j for i in range(doors - 2) for j in (18, 22))
+    for field in fields:
+        value = _u32(old, field)
+        assert _u32(restored, field) == value + (52 if value >= at else 0)
+        struct.pack_into('<I', restored, field, value)
+    assert restored == old
+
+    n, polys, vertices, walls, indices = struct.unpack_from('<5I', new, sec)
+    w, h = struct.unpack_from('<HH', new, ovl)
+    groups = ((w + 9) // 10) * ((h * 2 + 14) // 15)
+    spans = [(0, 32), (table, table + 26 * doors), (ovl, ovl + 24 * layers), (sec, sec + 20),
+             (walls, walls + groups * 4), (polys, polys + 18 * n), (indices, vertices), (vertices, len(new))]
+    for i in range(layers):
+        width, height, grid, lookup = struct.unpack_from('<HH12xII', new, ovl + 24 * i)
+        if width * height:
+            rows = [struct.unpack_from('<HH', new, grid + j * 10) for j in range(width * height)]
+            spans.extend([(grid, grid + 10 * len(rows)), (lookup, lookup + 2 * max(a + b for a, b in rows))])
+    for i in range(groups):
+        a, b = struct.unpack_from('<HH', new, walls + i * 4)
+        assert indices + (a + b) * 2 <= vertices
+    for i in range(doors - 2):
+        idx, count, opened, closed, op, cl = struct.unpack_from('<4HII', new, table + 26 * i + 10)
+        spans.extend([(tiles + 2 * idx, tiles + 2 * (idx + count)), (op, op + 18 * opened), (cl, cl + 18 * closed)])
+    for pos in range(polys, indices, 18):
+        first, count = struct.unpack_from('<II', new, pos)
+        assert vertices + (first + count) * 4 <= len(new)
+    spans.sort()
+    assert all(a < b <= len(new) for a, b in spans)
+    assert all(end == start for (_, end), (start, _) in zip(spans, spans[1:])), spans
+
+
+def _check_boss07_actors(files, edited):
+    def actor(name, hp, thac0):
+        data = files[f'override/{name}.cre']
+        assert data[:8] == b'CRE V1.0' and struct.unpack_from('<HH', data, 0x24) == (hp, hp)
+        assert data[0x52] == thac0
+        return data
+
+    ichary = actor('ichary', 80, 5)
+    assert ichary[0x53] == 3 and ichary[0x5d] == 90 and ichary[0x250:0x258] == b'DW#ICHAR'
+    assert _items_of(ichary)[9] == 'BGSEICFL' and _items_of(ichary)[6] == 'MINHP1'
+    if not edited:
+        assert _items_of(ichary)[4] == 'RING99' and _items_of(ichary)[5] == 'IMMUNE1'
+    flail = parse_itm(files['override/bgseicfl.itm'], 'BGSEICFL')
+    assert flail['enchantment'] == 1 and flail['flags'] & 0x44 == 0x40
+    assert [(ab['thac0'], ab['dice'], ab['sides'], ab['damageBonus'], ab['damageType'])
+            for ab in flail['abilities']] == [(1, 1, 6, 2, 2)]
+    fiend = actor('bgseulcf', 58, 13)
+    wolf = actor('cbulcwlf', 68, 11)
+    for cre, dv, ai in ((fiend, b'bgse_ulc_fiend', b'DW#MG214'), (wolf, b'bgse_ulc_wolf', b'DW2MP2GE')):
+        assert cre[0x53] == 2 and cre[0x270] == 128 and cre[0x280:0x2a0].rstrip(b'\0') == dv
+        assert cre[0x248:0x268].rstrip(b'\0') == b'BGSEULCV' and not any(cre[0x2cc:0x2d4])
+        assert cre[0x268:0x270] == (b'WTASIGHT' if edited else ai) and b'DW#ULCWO' not in cre.upper()
+    assert _u32(fiend, 0x28) == 0x7f58 and fiend[0x273] == 7 and fiend[0x234:0x236] == b'\6\6'
+    assert _u32(fiend, 0x2c8) == 0 and _items_of(fiend) == {9: 'BGSEULCT'}
+    assert _items_of(wolf) == {9: 'WOLFVA1', 4: 'IMMUNE1', 5: 'RING95'}
+    claw = parse_itm(files['override/bgseulct.itm'], 'BGSEULCT')
+    assert claw['enchantment'] == 1 and claw['flags'] & 0x40 and not claw['equipping']
+    assert claw['abilities'][0]['attackType'] == 1 and claw['abilities'][0]['damageBonus'] == 1
+    book, known = _book_of(fiend)
+    assert set(book) == {(1, 2), (1, 3)} and len(known) == 3
+    assert book[1, 2] == ['SPWI205'] and sorted(book[1, 3]) == ['SPWI302', 'SPWI312']
+
+    def effects(name):
+        data = files[f'override/{name}.spl']
+        spl = parse_spl(data, name)
+        assert len(spl['abilities']) == 1 and not spl['casting']
+        ab = spl['abilities'][0]
+        assert ab['target'] == 5 and ab['speed'] == 0 and ab['minLevel'] == 1
+        assert len(data) == 0x9a + len(ab['effects']) * 48
+        assert all((fx['power'], fx['target'], fx['resist'], fx['prob1']) == (0, 2, 0, 100) for fx in ab['effects'])
+        return ab['effects']
+
+    ward, release = effects('bgseulcw'), effects('bgseulcr')
+    assert all(fx['timing'] == 9 for fx in ward)
+    assert Counter((fx['opcode'], fx['p1'], fx['p2']) for fx in ward) == Counter(
+        [(102, level, 0) for level in range(1, 10)] + [(120, 0, 1), (120, 0, 2), (208, 1, 0)])
+    assert [(fx['opcode'], fx['res'], fx['p2']) for fx in release] == [(321, 'BGSEULCW', 0)]
+    registry = files['override/m_bgsehk.lua']
+    assert b"['dw#ichar']='fighter'" in registry and b"['bgseulcv']='auto'" in registry
+    invoker = actor('lendar', 43, 13)
+    assert invoker[0x234] == 7 and invoker[0x273] == 1 and _u32(invoker, 0x244) == 0x08000000
+    assert parse_cre(invoker, 'LENDAR')['opcodes'] == ([] if edited else [0, 326])
+    _assert_book(invoker, ['SPWI112 SPWI112 SPWI118 SPWI103 SPWI114', 'SPWI217 SPWI217 SPWI211 SPWI212',
+                           'SPWI308 SPWI308 ' + ('SPWI302' if edited else 'SPWI327') + ' SPWI302',
+                           'SPWI406 ' + ('SPWI408' if edited else 'SPWI430')])
+    oni = actor('ogrema02', 64, 11)
+    assert oni[0x234:0x236] == bytes((8, 8)) and oni[0x53] == 2 and oni[0x23a] == 17 and oni[0x273] == 126
+    assert oni[0x248:0x258].rstrip(b'\0') == b'BGSEOGM2DIALOG' and oni[0x2cc:0x2d4].rstrip(b'\0') == b'OGRMA3'
+    _assert_book(oni, ['SPWI112 SPWI112 SPWI118 SPWI114', 'SPWI212 SPWI224 SPWI211',
+                       'SPWI312 SPWI308 SPWI317', 'SPWI408 SPWI401'])
+    assert b'EXTRA' not in invoker + oni
+    if edited:
+        assert b'DONOR' in invoker and b'DONOR' in oni
+
+
+def _check_boss07_scripts(root, area, edited):
+    scripts = _decompile(root, [area, 'BGSEULCV', 'DW#ICHAR', 'BGSEOGM2'])
+    storm = scripts['DW#ICHAR']
+    assert not any(s in storm.lower() for s in ('daynight', 'startrainnow', 'restore_full_health',
+                                                'reallyforcespellres', 'setglobaltimer'))
+    assert 'See([PC])' in storm and 'NumTimesTalkedTo(0)' in storm and 'Dialog([PC])' in storm
+    assert 'HPPercentLT(Myself,50)' in storm and 'Detect([PC])' in storm and 'StartDialogNoSet([PC])' in storm
+    assert 'Global("DMWWIcharydStorm","GLOBAL",0)' in storm
+    surge = [b for b in storm.split('\nEND') if 'ReallyForceSpell(' in b]
+    assert len(surge) == 2 and storm.index('BGSE_Claim') > storm.rindex('ReallyForceSpell(')
+    for block, check, cast in zip(surge, ('DifficultyLT(HARD)', 'DifficultyGT(NORMAL)'),
+                                  ('CLOAK_OF_FEAR' if edited else 'UNHOLY_BLIGHT', 'CLOAK_OF_FEAR')):
+        assert check in block and 'Global("DMWWIcharydStorm","GLOBAL",1)' in block
+        assert block.index('DestroyItem("minhp1")') < block.index('SetGlobal("DMWWIcharydStorm","GLOBAL",2)')
+        assert re.findall(r'ReallyForceSpell\(Myself,CLERIC_(\w+)\)', block) == ['DRAW_UPON_HOLY_MIGHT', cast]
+    chamber, duo = scripts[area], scripts['BGSEULCV']
+    assert 'OnCreation()' in chamber and 'SetGlobal("BGSE_UlcVaultHint","MYAREA",0)' in chamber
+    assert 'Global("BGSE_UlcVaultSpawn","MYAREA",0)' in chamber and chamber.count('CreateCreature(') == 2
+    assert chamber.count('NearLocation(') == 6 and 'NearLocation(Player6,1386,1135,28)' in chamber
+    assert chamber.count('PlaySound(') == (0 if edited else 2)
+    assert ('OldArea' in chamber) == (not edited)
+    for n in (1, 2):
+        assert f'OpenState("Iron Grate {n}",TRUE)' in chamber and f'OpenState("BGSEGRT{n}",TRUE)' in duo
+        assert f'StaticStop("BGSEGRT{n}_BARS")' in chamber and f'StaticStart("BGSEGRT{n}_BARS")' in chamber
+    assert 'SetGlobal("BGSE_UlcVaultOpen","MYAREA",0)' not in chamber + duo
+    assert duo.count('ReallyForceSpellRES("BGSEULCW",Myself)') == 1
+    assert 'Global("BGSE_UlcWarded","LOCALS",0)' in duo and 'ChangeEnemyAlly(Myself,NEUTRAL)' in duo
+    assert duo.index('NoAction()') < duo.index('ReallyForceSpellRES("BGSEULCR",Myself)') < duo.index('Enemy()')
+    assert duo.count('CreateCreature("GHOUL",') == 4 and duo.index('BGSE_Claim') > duo.rindex('CreateCreature')
+    assert 'Name("bgse_ulc_fiend",Myself)' in duo and 'Global("BGSE_UlcVaultRaised","MYAREA",0)' in duo
+    assert duo.index('SetGlobal("BGSE_UlcVaultRaised","MYAREA",1)') < duo.index('CreateCreature')
+    assert 'SetGlobal("BGSE_UlcVaultRaised","MYAREA",0)' not in chamber + duo
+    bark = scripts['BGSEOGM2']
+    assert 'Allegiance(Myself,ENEMY)' in bark and 'See(NearestEnemyOf(Myself))' in bark
+    assert 'Global("BGSE_Ogm2Bark","LOCALS",0)' in bark and 'SetGlobal("BGSE_Ogm2Bark","LOCALS",1)' in bark
+    assert bark.count('DisplayStringHead(') == 1
+    if not edited:
+        assert bark.index('DisplayStringHead(') < bark.index('OldGroup')
+        assert b'BGSE_Ogm2Bark' not in (root / 'override/SHARED.bcs').read_bytes()
+    tlk = (root / 'lang/en_us/dialog.tlk').read_bytes()
+    assert _tlk_text(tlk, int(re.search(r'DisplayStringHead\(Myself,(\d+)', bark)[1])) == (
+        'Seal the tunnel to Gullykin — leave no witnesses!')
+    assert _tlk_text(tlk, int(re.search(r'DisplayString\(Player1,(\d+)', chamber)[1])) == (
+        'From behind the rusted iron bars echoes a low, starving snarl — and a rasping infernal whisper...')
+
+
+@pytest.mark.parametrize('variant', ['standalone', 'missing-wed', 'bad-are', 'bad-wed'])
+def test_boss07_vault_requires_a_writable_pair(tmp_path, variant):
+    area = _boss07_game(tmp_path, 'bg2ee' if variant == 'standalone' else 'eet', False)
+    out = tmp_path / 'override'
+    if variant == 'missing-wed':
+        (out / f'{area}.WED').unlink()
+        (out / 'DW#ICHAR.bcs').unlink()
+    elif variant == 'bad-are':
+        data = _vault_area(area, False)
+        struct.pack_into('<I', data, 0x70, len(data) - 1)
+        (out / f'{area}.ARE').write_bytes(data)
+    elif variant == 'bad-wed':
+        data = _vault_wed(False)
+        struct.pack_into('<I', data, 0x34, len(data) - 1)
+        (out / f'{area}.WED').write_bytes(data)
+    before = _snapshot(tmp_path)
+    output = _install(tmp_path, '--force-install-list', '0')
+    assert 'SUCCESSFULLY INSTALLED' in output and 'ERROR' not in output, output
+    files = _snapshot(tmp_path)
+    assert not any(n.startswith(('override/bgseulc', 'override/bgsegrt', 'override/cbulcwlf')) for n in files)
+    if variant in ('standalone', 'missing-wed'):
+        assert 'override/bgseicfl.itm' not in files
+    for key, data in before.items():
+        if '3901.' in key or (variant == 'standalone' and key.split('/')[-1].split('.')[0] in
+                             ('dw#ichar', 'ichary', 'lendar', 'ogrema02')):
+            assert files[key] == data
+    if variant == 'missing-wed':
+        assert 'override/dw#ichar.bcs' not in files
+    assert ('override/bgseogm2.bcs' in files) == (variant != 'standalone')
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before
+
+
+def test_boss07_empty_tables_without_offsets(tmp_path):
+    area = _boss07_game(tmp_path, 'eet', False)
+    out = tmp_path / 'override'
+    wed = _vault_wed(False)
+    struct.pack_into('<I', wed, 0x18, 0)
+    (out / f'{area}.WED').write_bytes(wed)
+    # No previous geometry or animations. Their old space is unrelated
+    # padding that the installer must not reuse.
+    data = _vault_area(area, False)
+    for field in (0x7c, 0x80, 0xa8, 0xac, 0xb0):
+        struct.pack_into('<I', data, field, 0)
+    (out / f'{area}.ARE').write_bytes(data)
+    before = _snapshot(tmp_path)
+    _install(tmp_path, '--force-install-list', '0')
+    installed = _snapshot(tmp_path)
+    new = installed['override/bg3901.wed']
+    assert _u32(new, 0x18) == len(wed) and new[len(wed):len(wed)+8] == b'BGSEGRT1'
+    assert new[-26:-18] == b'BGSEGRT2'
+    new = installed['override/bg3901.are']
+    assert _u32(new, 0x7c) == len(data) and _u32(new, 0xa8) == len(data) + 164
+    assert _u32(new, 0xb0) == len(data) + 564 and len(new) == len(data) + 716
+    _install(tmp_path, '--force-uninstall-list', '0')
+    assert _snapshot(tmp_path) == before

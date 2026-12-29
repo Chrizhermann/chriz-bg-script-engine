@@ -1,0 +1,185 @@
+// DW#SHDLG still owns the greeting. The first hostile pass owns the
+// contingency. These mutually exclusive responses must end the script pass.
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkCont","LOCALS",0)
+  DifficultyGT(NORMAL)
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true and ((BGSE_RollSpellbook and BGSE_RollSpellbook(EEex_GameObject_Get(EEex_LuaTrigger_Object.m_id))) or true)")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkCont","LOCALS",1)
+    SetGlobal("BGSE_KahrkPlan","LOCALS",1)
+    ReallyForceSpellRES("SPWI408",Myself)
+    %bgse_screen_action%
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkCont","LOCALS",0)
+  !DifficultyGT(NORMAL)
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true and ((BGSE_RollSpellbook and BGSE_RollSpellbook(EEex_GameObject_Get(EEex_LuaTrigger_Object.m_id))) or true)")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkCont","LOCALS",1)
+    SetGlobal("BGSE_KahrkPlan","LOCALS",1)
+    ReallyForceSpellRES("SPWI408",Myself)
+END
+
+// Step 0 chooses an exit, 1 casts Shadow Door, 2 retreats, 3 and 4
+// cast the two live buffs. Step 5 counters and 6 finishes the counter.
+// A different matching response interrupts a running action. Each cast
+// and walk therefore keeps its own block while busy, unless exposed.
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",5)
+  Range(NearestEnemyOf(Myself),8)
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",5)
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",5)
+  !StateCheck(Myself,STATE_INVISIBLE)
+  !StateCheck(Myself,STATE_IMPROVEDINVISIBILITY)
+  OR(2)
+    GlobalGT("BGSE_KahrkStep","LOCALS",0)
+    !HaveSpellRES("SPWI505")
+  OR(2)
+    GlobalGT("BGSE_KahrkStep","LOCALS",1)
+    ActionListEmpty()
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",5)
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",2)
+  !StateCheck(Myself,STATE_INVISIBLE)
+  !StateCheck(Myself,STATE_IMPROVEDINVISIBILITY)
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",0)
+    !ActionListEmpty()
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",1)
+    HaveSpellRES("SPWI505")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",1)
+    SetGlobalTimer("BGSE_KahrkAura","LOCALS",6)
+    SpellRES("SPWI505",Myself)
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",3)
+  OR(2)
+    StateCheck(Myself,STATE_INVISIBLE)
+    StateCheck(Myself,STATE_IMPROVEDINVISIBILITY)
+  OR(2)
+    GlobalLT("BGSE_KahrkStep","LOCALS",2)
+    !ActionListEmpty()
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",2)
+    RunAwayFromNoLeaveArea(NearestEnemyOf(Myself),50)
+END
+
+// Never replace the running walk or a cast with an idle response.
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalGT("BGSE_KahrkStep","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",4)
+  ActionListEmpty()
+  GlobalTimerNotExpired("BGSE_KahrkAura","LOCALS")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    NoAction()
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalGT("BGSE_KahrkStep","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",4)
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",2)
+    !ActionListEmpty()
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",3)
+    HaveSpellRES("SPWI212")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",3)
+    SetGlobalTimer("BGSE_KahrkAura","LOCALS",6)
+    SpellRES("SPWI212",Myself)
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalGT("BGSE_KahrkStep","LOCALS",1)
+  GlobalLT("BGSE_KahrkStep","LOCALS",5)
+  OR(2)
+    GlobalLT("BGSE_KahrkStep","LOCALS",4)
+    !ActionListEmpty()
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",4)
+    HaveSpellRES("SPWI613")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",4)
+    SpellRES("SPWI613",Myself)
+END
+
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  GlobalGT("BGSE_KahrkStep","LOCALS",4)
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",5)
+    !ActionListEmpty()
+  OR(2)
+    Global("BGSE_KahrkStep","LOCALS",6)
+    HaveSpellRES("SPWI611")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkStep","LOCALS",6)
+    SpellRES("SPWI611",Myself)
+END
+
+// A missing spell cannot strand the encounter in the opening.
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",1)
+  ActionListEmpty()
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_KahrkPlan","LOCALS",2)
+END
+
+// Explicit placement keeps the installer's automatic hook out of the opening.
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_KahrkPlan","LOCALS",2)
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on() and BGSE_Claim and BGSE_Claim(EEex_LuaTrigger_Object,'mage','bgsekahr') or false")
+THEN
+  RESPONSE #100
+    EEex_LuaAction("if BGSE_Act then BGSE_Act(EEex_LuaAction_Object) end")
+END

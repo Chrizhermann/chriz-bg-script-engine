@@ -1,0 +1,11 @@
+IF
+  Exists("BAERIN")
+  !Dead("BAERIN")
+  NextTriggerObject("BAERIN")
+  Global("BGSE_STACKS","LOCALS",0)
+  EEex_LuaTrigger("return BGSE_ScaleItems and BGSE and BGSE.gate:on()==true")
+THEN
+  RESPONSE #100
+    ActionOverride("BAERIN",EEex_LuaAction("BGSE_ScaleItems(EEex_GameObject_Get(EEex_LuaAction_Object.m_id))"))
+    Continue()
+END

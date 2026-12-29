@@ -63,7 +63,8 @@ end
 -- enemy. LOCALS survives saves and area re-entry, so spent arrows never come back. Use the
 -- engine's remove-item operation for zero. A zero-charge CItem would still occupy a slot.
 local function scaleItems(g,sprite)
-    local orders=encounters.ORDERS[sprite.m_resref:get():match('^[^%z]*'):upper()]
+    local name=sprite.m_resref:get():match('^[^%z]*'):upper()
+    local orders=encounters.ORDERS[name=='*AERIN' and 'BAERIN' or name]
     if not orders or not orders.stacks or g.EEex_Sprite_GetLocalInt(sprite,'BGSE_STACKS')~=0 then return false end
     local difficulty=g.EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_options.m_nDifficultyLevel
     if not difficulty or difficulty<1 or difficulty>5 then return false end
@@ -165,6 +166,7 @@ function M.install(g,options)
     end
     local root=hook.install(g,options)
     rootRef=root
+    g.BGSE_RollSpellbook=require('adapters.eeex.spellbook_rng').new(g,root.gate)
     g.BGSE_ScaleItems=function(sprite)
         if not root.gate:on() then return false end
         local ok,scaled=pcall(scaleItems,g,sprite)

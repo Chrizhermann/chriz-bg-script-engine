@@ -1,0 +1,10 @@
+IF
+  Allegiance(Myself,ENEMY)
+  Global("BGSE_Ogm2Bark","LOCALS",0)
+  See(NearestEnemyOf(Myself))
+THEN
+  RESPONSE #100
+    SetGlobal("BGSE_Ogm2Bark","LOCALS",1)
+    DisplayStringHead(Myself,%bgse_ogm2_bark%)
+    Continue()
+END

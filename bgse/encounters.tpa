@@ -4,9 +4,33 @@
 // entry adds what it changed to bgse_designed, its dialogue lines to bgse_lines and the creatures it makes to
 // bgse_new.
 
+// The level-five flex slot stays in its original book when SPWI510 opens a menu.
+LAF bgse_has_real_dispelling_screen RET bgse_has_ds END
+OUTER_SPRINT ds522 ~SPWI522~
+OUTER_SPRINT ds503 ~SPWI503~
+OUTER_SPRINT ds513 ~SPWI513~
+OUTER_SPRINT ds506 ~SPWI506~
+ACTION_IF bgse_has_ds BEGIN
+  OUTER_SPRINT ds522 ~SPWI510~
+  OUTER_SPRINT ds503 ~SPWI510~
+  OUTER_SPRINT ds513 ~SPWI510~
+  OUTER_SPRINT ds506 ~SPWI510~
+END
+
 LAF bgse_patch_dispel_arrow END
 ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
   LAF bgse_require_party_entrances END
+  ACTION_IF bgse_has_ds BEGIN
+    // The other seven books below own their complete fifth levels. These
+    // three own just the second slot (Kysus's filler and two duplicates).
+    ACTION_FOR_EACH caster IN kysus rezdan naaman BEGIN
+      ACTION_IF FILE_EXISTS_IN_GAME ~%caster%.cre~ BEGIN
+        COPY_EXISTING ~%caster%.cre~ ~override~
+          LPF bgse_screen_slot END
+        OUTER_SET bgse_designed += 1
+      END
+    END
+  END
 END
 
 // 2. Silke, Beregost (Christopher, 2026-11-03 and 2026-11-04): she plans the ambush herself, so when her
@@ -338,7 +362,7 @@ END
 LAF bgse_encounter
   STR_VAR cre = ~davaeo~
           remove_items = ~WAND02~
-          book = ~wizard3=SPWI319,SPWI302,SPWI308,SPWI304,SPWI304,SPWI311 wizard4=SPWI408,SPWI406,SPWI402,SPWI402 wizard5=SPWI516,SPWI523,SPWI524,SPWI522~
+          book = EVAL ~wizard3=SPWI319,SPWI302,SPWI308,SPWI304,SPWI304,SPWI311 wizard4=SPWI408,SPWI406,SPWI402,SPWI402 wizard5=SPWI516,SPWI523,SPWI524,%ds522%~
   RET bgse_changed END
 OUTER_SET bgse_designed += bgse_changed
 ACTION_IF (FILE_EXISTS_IN_GAME ~davaeorn.bcs~) AND (FILE_EXISTS_IN_GAME ~davaeo.cre~) BEGIN
@@ -622,7 +646,7 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
   LAF bgse_encounter INT_VAR hp = 66
     STR_VAR cre = ~cythan~ talk = ~CYTHANDR>BGSECYTH~
             remove_spells = ~DW#MS10~ innates = ~DW#MS4~ carries = ~POTN08~
-            book = ~wizard1=SPWI112,SPWI112,SPWI118,SPWI102,SPWI114 wizard2=SPWI215,SPWI215,SPWI213,SPWI212,SPWI212 wizard3=SPWI309,SPWI312,SPWI311,SPWI302,SPWI323 wizard4=SPWI407,SPWI423,SPWI421,SPWI408,SPWI406 wizard5=SPWI504,SPWI513,SPWI505,SPWI503~
+            book = EVAL ~wizard1=SPWI112,SPWI112,SPWI118,SPWI102,SPWI114 wizard2=SPWI215,SPWI215,SPWI213,SPWI212,SPWI212 wizard3=SPWI309,SPWI312,SPWI311,SPWI302,SPWI323 wizard4=SPWI407,SPWI423,SPWI421,SPWI408,SPWI406 wizard5=SPWI504,SPWI513,SPWI505,%ds503%~
     RET bgse_changed END
   OUTER_SET bgse_designed += bgse_changed
   ACTION_IF FILE_EXISTS_IN_GAME ~cythan.cre~ BEGIN
@@ -642,7 +666,7 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
   OUTER_SET bgse_designed += bgse_changed
   LAF bgse_encounter
     STR_VAR cre = ~krysti~ remove_spells = ~SPWI521 SPWI622~
-            book = ~wizard1=SPWI112,SPWI112,SPWI112,SPWI121,SPWI118,SPWI114 wizard2=SPWI215,SPWI224,SPWI211,SPWI212,SPWI212,SPWI219 wizard3=SPWI312,SPWI312,SPWI311,SPWI302,SPWI321 wizard4=SPWI412,SPWI402,SPWI406,SPWI419,SPWI408 wizard5=SPWI505,SPWI513,SPWI513,SPWI506,SPWI508 wizard6=SPWI611,SPWI613,SPWI609~
+            book = EVAL ~wizard1=SPWI112,SPWI112,SPWI112,SPWI121,SPWI118,SPWI114 wizard2=SPWI215,SPWI224,SPWI211,SPWI212,SPWI212,SPWI219 wizard3=SPWI312,SPWI312,SPWI311,SPWI302,SPWI321 wizard4=SPWI412,SPWI402,SPWI406,SPWI419,SPWI408 wizard5=SPWI505,SPWI513,%ds513%,SPWI506,SPWI508 wizard6=SPWI611,SPWI613,SPWI609~
     RET bgse_changed END
   OUTER_SET bgse_designed += bgse_changed
   ACTION_IF FILE_EXISTS_IN_GAME ~krysti.cre~ BEGIN
@@ -781,11 +805,11 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
     COPY_EXISTING ~shaldr.cre~ ~override~
       LPF bgse_chapter7_wizard INT_VAR level = 13 kit = 0x1000
         STR_VAR cre = ~shaldr~
-                book = ~wizard1=SPWI118,SPWI119,SPWI119,SPWI112,SPWI112,SPWI114
+                book = EVAL ~wizard1=SPWI118,SPWI119,SPWI119,SPWI112,SPWI112,SPWI114
                         wizard2=SPWI224,SPWI211,SPWI205,SPWI212,SPWI212,SPWI219
                         wizard3=SPWI305,SPWI312,SPWI313,SPWI311,SPWI302,SPWI302
                         wizard4=SPWI402,SPWI414,SPWI406,SPWI419,SPWI408
-                        wizard5=SPWI501,SPWI508,SPWI506,SPWI522,SPWI513
+                        wizard5=SPWI501,SPWI508,%ds506%,SPWI522,SPWI513
                         wizard6=SPWI609,SPWI626,SPWI611~
       END
     OUTER_SET bgse_designed += 1
@@ -866,11 +890,11 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
     COPY_EXISTING ~galdor.cre~ ~override~
       LPF bgse_chapter7_wizard INT_VAR level = 11 fighter = 10 xp = 1150000 bonus = 10
         STR_VAR cre = ~galdor~
-                book = ~wizard1=SPWI114,SPWI112,SPWI118,SPWI104
+                book = EVAL ~wizard1=SPWI114,SPWI112,SPWI118,SPWI104
                         wizard2=SPWI212,SPWI212,SPWI201,SPWI203,SPWI224
                         wizard3=SPWI305,SPWI312,SPWI322,SPWI302
                         wizard4=SPWI408,SPWI406,SPWI411,SPWI402
-                        wizard5=SPWI508,SPWI503,SPWI522~
+                        wizard5=SPWI508,SPWI503,%ds522%~
       END
   END
 
@@ -885,11 +909,11 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
     COPY_EXISTING ~semaj.cre~ ~override~
       LPF bgse_chapter7_wizard INT_VAR level = 12 kit = 0x80 xp = 750000 bonus = 2
         STR_VAR cre = ~semaj~
-                book = ~wizard1=SPWI114,SPWI112,SPWI112,SPWI118,SPWI118
+                book = EVAL ~wizard1=SPWI114,SPWI112,SPWI112,SPWI118,SPWI118
                         wizard2=SPWI215,SPWI224,SPWI224,SPWI212,SPWI212,SPWI219
                         wizard3=SPWI312,SPWI311,SPWI321,SPWI302,SPWI309
                         wizard4=SPWI408,SPWI406,SPWI423,SPWI407,SPWI412
-                        wizard5=SPWI504,SPWI505,SPWI522,SPWI513,SPWI513
+                        wizard5=SPWI504,SPWI505,SPWI522,SPWI513,%ds513%
                         wizard6=SPWI611,SPWI624~
       END
   END
@@ -918,4 +942,247 @@ ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
                      QUICK1:SCRL07:1 INV13:POTN14:2 INV14:POTN09:1 INV15:POTN11:1 INV16:POTN52:3~
     RET bgse_changed END
   OUTER_SET bgse_designed += bgse_changed
+END
+
+// BOSS-06. Leave Bassilus's dialogue, the family's collapse and Carsa's
+// bottle entirely with the encounter scripts already in the game.
+ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
+  ACTION_IF FILE_EXISTS_IN_GAME ~bassil.cre~ BEGIN
+    OUTER_SPRINT bones ~SPPR323~
+    OUTER_SPRINT divine ~SPPR520~
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~sppr323.spl~ BEGIN OUTER_SPRINT bones ~SPPR304~ END
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~sppr520.spl~ BEGIN OUTER_SPRINT divine ~SPPR503~ END
+    COPY_EXISTING ~bassil.cre~ ~override~
+      WRITE_BYTE 0x23b 16
+      LPF bgse_rebuild_book INT_VAR kind = 0 STR_VAR cre = ~bassil~
+        book = EVAL ~priest1=SPPR102,SPPR113,SPPR109,SPPR111,SPPR101,SPPR108
+                     priest2=SPPR211,SPPR208,SPPR208,SPPR208,SPPR214,SPPR201
+                     priest3=%bones%,SPPR314,SPPR316,SPPR301
+                     priest4=SPPR405,SPPR403,SPPR416 priest5=SPPR512,%divine%~ END
+      // Cleric 10 and WIS 16 supply 6/6/3/3/2 on EET. The fourth L3 needs one slot.
+      LPF DELETE_EFFECT INT_VAR match_opcode = 62 silent = 1 END
+      LPF bgse_encounter_effect INT_VAR opcode = 62 parameter1 = 1 parameter2 = 4 END
+    OUTER_SET bgse_designed += 1
+  END
+
+  ACTION_IF FILE_EXISTS_IN_GAME ~mutami.cre~ BEGIN
+    COPY_EXISTING ~mutami.cre~ ~override~
+      WRITE_SHORT 0x24 32
+      WRITE_SHORT 0x26 32
+      LPF bgse_rebuild_book STR_VAR cre = ~mutami~
+        book = ~wizard1=SPWI112,SPWI112,SPWI118,SPWI106,SPWI114
+                wizard2=SPWI212,SPWI212,SPWI211,SPWI220,SPWI205
+                wizard3=SPWI302,SPWI311,SPWI312,SPWI317~ END
+      // Conjurer 6 supplies 5/3/3 before the two extra L2 and one L3 slots.
+      LPF DELETE_EFFECT INT_VAR match_opcode = 42 silent = 1 END
+      LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 2 parameter2 = 2 END
+      LPF bgse_encounter_effect INT_VAR opcode = 42 parameter1 = 1 parameter2 = 4 END
+    OUTER_SET bgse_designed += 1
+  END
+
+  LAF bgse_encounter INT_VAR int = 16 STR_VAR cre = ~kirian~
+    remove_items = ~HELM01 POTN09~ slots = ~HELMET:HELM01~ carries = ~POTN09~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter INT_VAR wis = 15 STR_VAR cre = ~peter~
+    remove_items = ~PLAT01 POTN09 POTN18~ slots = ~ARMOR:PLAT01 QUICK3:POTN09:1~
+    carries = ~POTN18~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~peter.cre~ BEGIN
+    COPY_EXISTING ~peter.cre~ ~override~
+      LPF bgse_rebuild_book INT_VAR kind = 0 STR_VAR cre = ~peter~
+        book = ~priest1=SPPR111,SPPR108,SPPR101,SPPR102,SPPR113
+                priest2=SPPR211,SPPR208,SPPR214,SPPR201 priest3=SPPR316~ END
+  END
+  LAF bgse_encounter STR_VAR cre = ~baerin~
+    remove_items = ~HELM01 BOW04 AROW11 AROW02~
+    slots = ~HELMET:HELM01 WEAPON1:BOW04 QUIVER1:AROW11:30 QUIVER2:AROW02:20 QUIVER3:AROW02:20~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~%bgse_bg1%3500.bcs~ BEGIN
+    EXTEND_TOP ~%bgse_bg1%3500.bcs~ ~bgse/scripts/bgse3500.baf~
+  END
+  LAF bgse_encounter STR_VAR cre = ~lindin~ remove_items = ~HELM01 POTN09~
+    slots = ~HELMET:HELM01 QUICK3:POTN09:1~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+
+  // Keep Edwin's weighted trigger and Denak's voiced line. Own all replies.
+  ACTION_IF FILE_EXISTS_IN_GAME ~denak.dlg~ BEGIN
+    COPY_EXISTING ~denak.dlg~ ~override~
+      READ_LONG 0x0c states
+      WRITE_LONG (states + 3 * 16 + 8) 0
+    COMPILE ~.../bgse-inline/bgse-denak.d~
+    OUTER_SET bgse_lines += 2
+  END
+  LAF bgse_thayan INT_VAR level = 7 hp = 42 kit = 0x0080 STR_VAR cre = ~denak~
+    book = ~wizard1=SPWI114,SPWI118,SPWI118,SPWI112 wizard2=SPWI215,SPWI224,SPWI212
+            wizard3=SPWI309,SPWI302 wizard4=SPWI407~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_thayan INT_VAR level = 6 hp = 36 kit = 0x0800 STR_VAR cre = ~diana~
+    book = ~wizard1=SPWI103,SPWI112,SPWI112,SPWI118 wizard2=SPWI211,SPWI212 wizard3=SPWI304,SPWI303~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_thayan INT_VAR level = 5 hp = 30 kit = 0x1000 STR_VAR cre = ~brenda~
+    book = ~wizard1=SPWI106,SPWI119,SPWI119,SPWI112 wizard2=SPWI205,SPWI212 wizard3=SPWI313~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_thayan INT_VAR level = 5 hp = 30 kit = 0x2000 STR_VAR cre = ~lasala~
+    book = ~wizard1=SPWI116,SPWI112,SPWI112,SPWI104 wizard2=SPWI204,SPWI212 wizard3=SPWI312~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+
+  ACTION_IF FILE_EXISTS_IN_GAME ~kahrk.cre~ BEGIN
+    OUTER_SPRINT bgse_screen_action ~~
+    ACTION_IF bgse_has_ds BEGIN
+      OUTER_SPRINT bgse_screen_action ~ReallyForceSpellRES("SPWI510",Myself)~
+    END
+    COMPILE EVALUATE_BUFFER ~bgse/scripts/bgsekahr.baf~
+    OUTER_TEXT_SPRINT bgse_registry ~%bgse_registry%  ['bgsekahr']='mage',%LNL%~
+    // MS4 releases a pair of evocations on this stack.
+    OUTER_SPRINT minor ~DW#MS4~
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~dw#ms4.spl~ BEGIN OUTER_SPRINT minor ~DW#MS0~ END
+    COPY_EXISTING ~kahrk.cre~ ~override~
+      // Keep the Ogre Mage body, both katanas, DW#SHDLG and the default mage script.
+      WRITE_ASCII 0x250 ~BGSEKAHR~ #8
+      WRITE_BYTE 0x234 12
+      WRITE_BYTE 0x235 12
+      WRITE_BYTE 0x236 1
+      WRITE_LONG 0x244 (0x0800 BLSL 16)
+      WRITE_SHORT 0x24 103
+      WRITE_SHORT 0x26 103
+      WRITE_BYTE 0x52 9
+      WRITE_BYTE 0x53 3
+      WRITE_BYTE 0x238 19
+      LPF bgse_encounter_remove_items STR_VAR remove_items = ~MAGE06~ END
+      LPF bgse_encounter_proficiency INT_VAR stat = 94 pips = 4 END
+      LPF bgse_encounter_proficiency INT_VAR stat = 113 pips = 2 END
+      LPF bgse_rebuild_book INT_VAR clear_minor = 1 STR_VAR cre = ~kahrk~
+        book = EVAL ~wizard1=SPWI112,SPWI112,SPWI114,SPWI118
+                     wizard2=SPWI212,SPWI212,SPWI219,SPWI204
+                     wizard3=SPWI302,SPWI311,SPWI304,SPWI308
+                     wizard4=SPWI408,SPWI429,SPWI406,SPWI402
+                     wizard5=SPWI505,SPWI503,SPWI523,%ds503%
+                     wizard6=SPWI615,SPWI613,SPWI611~ END
+      LPF DELETE_EFFECT INT_VAR match_opcode = 42 silent = 1 END
+      LPF bgse_encounter_innates STR_VAR cre = ~kahrk~ innates = EVAL ~%minor%~ END
+    OUTER_SET bgse_designed += 1
+  END
+
+  OUTER_SPRINT fog ~~
+  ACTION_IF FILE_EXISTS_IN_GAME ~sppr250.spl~ BEGIN OUTER_SPRINT fog ~SPPR250~ END
+  LAF bgse_encounter INT_VAR thac0 = 11 dex = 18 STR_VAR cre = ~sil~
+    remove_items = ~BOW05 COMPB05 SIRINE1 AROW05~
+    slots = ~WEAPON1:COMPB05 WEAPON2:SIRINE1 QUIVER1:AROW05:5~ innates = EVAL ~%fog%~
+    RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  ACTION_IF FILE_EXISTS_IN_GAME ~sil.cre~ BEGIN
+    COPY_EXISTING ~sil.cre~ ~override~
+      LPF bgse_encounter_proficiency INT_VAR stat = 105 pips = 2 END
+  END
+  LAF bgse_encounter STR_VAR cre = ~sirine~ remove_items = ~BOW05~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter STR_VAR cre = ~osmadi~ remove_spells = ~SPPR406~
+    book = ~priest4=SPPR419,SPPR410~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+  LAF bgse_encounter STR_VAR cre = ~corsone~ remove_spells = ~SPPR406~
+    book = ~priest4=SPPR410,SPPR402~ RET bgse_changed END
+  OUTER_SET bgse_designed += bgse_changed
+END
+
+// BOSS-07. Leave standalone BG2:EE alone even if it has namesakes.
+ACTION_IF NOT GAME_IS ~bg2ee~ BEGIN
+  ACTION_IF FILE_EXISTS_IN_GAME ~dw#ichar.bcs~ BEGIN
+    OUTER_SPRINT bgse_myrkul ~CLERIC_UNHOLY_BLIGHT~
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~sppr314.spl~ BEGIN OUTER_SPRINT bgse_myrkul ~CLERIC_CLOAK_OF_FEAR~ END
+    COPY ~bgse/scripts/bgseicha.baf~ ~override/dw#ichar.bcs~
+      EVALUATE_BUFFER
+      COMPILE_BAF_TO_BCS
+    OUTER_TEXT_SPRINT bgse_registry ~%bgse_registry%  ['dw#ichar']='fighter',%LNL%~
+    ACTION_IF FILE_EXISTS_IN_GAME ~ichary.cre~ BEGIN
+      // The tour's Excellent Flail has the +1 attack bonus but zero
+      // enchantment. Keep its handling and give only Icharyd a magic one.
+      ACTION_IF FILE_EXISTS_IN_GAME ~blun03.itm~ BEGIN
+        COPY_EXISTING ~blun03.itm~ ~override/bgseicfl.itm~
+          SAY NAME1 ~Flail~
+          SAY NAME2 ~Flail +1~
+          SAY UNIDENTIFIED_DESC ~An iron ball hangs from a short chain at the end of a stout haft.~
+          SAY DESC ~A faint chill clings to the iron links of this enchanted flail.
+
+THAC0: +1
+Damage: 1d6+2 crushing
+Enchantment: +1~
+          WRITE_LONG 0x18 ((THIS BOR 0x40) BAND (BNOT 4))
+          WRITE_LONG 0x60 1
+          READ_LONG 0x64 abilities
+          FOR (i = 0; i < SHORT_AT 0x68; ++i) BEGIN
+            SET ab = abilities + 56 * i
+            WRITE_SHORT (ab + 0x14) 1
+            WRITE_BYTE (ab + 0x16) 6
+            WRITE_BYTE (ab + 0x18) 1
+            WRITE_SHORT (ab + 0x1a) 2
+            WRITE_SHORT (ab + 0x1c) 2
+          END
+      END
+      COPY_EXISTING ~ichary.cre~ ~override~
+        WRITE_SHORT 0x24 80
+        WRITE_SHORT 0x26 80
+        WRITE_BYTE 0x52 5
+        WRITE_BYTE 0x53 3
+        WRITE_BYTE 0x5d 90
+        WRITE_ASCII 0x250 ~DW#ICHAR~ #8
+        PATCH_IF FILE_EXISTS_IN_GAME ~blun03.itm~ BEGIN
+          REMOVE_CRE_ITEM ~BLUN03~
+          ADD_CRE_ITEM ~BGSEICFL~ #0 #0 #0 ~IDENTIFIED&UNDROPPABLE~ ~WEAPON1~ EQUIP
+        END
+        PATCH_IF FILE_EXISTS_IN_GAME ~minhp1.itm~ BEGIN
+          REMOVE_CRE_ITEM ~MINHP1~
+          ADD_CRE_ITEM ~MINHP1~ #0 #0 #0 ~IDENTIFIED&UNDROPPABLE~ ~AMULET~ EQUIP
+        END
+      OUTER_SET bgse_designed += 1
+    END
+  END
+
+  LAF bgse_install_ulcaster_vault STR_VAR area = EVAL ~%bgse_bg1%3901~ RET vault_count END
+  ACTION_IF vault_count BEGIN
+    OUTER_SET bgse_new += vault_count
+    OUTER_TEXT_SPRINT bgse_registry ~%bgse_registry%  ['bgseulcv']='auto',%LNL%~
+  END
+
+  ACTION_IF FILE_EXISTS_IN_GAME ~lendar.cre~ BEGIN
+    OUTER_SPRINT lance ~SPWI327~
+    OUTER_SPRINT fourth ~SPWI430~
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~spwi327.spl~ BEGIN OUTER_SPRINT lance ~SPWI302~ END
+    ACTION_IF NOT FILE_EXISTS_IN_GAME ~spwi430.spl~ BEGIN OUTER_SPRINT fourth ~SPWI408~ END
+    COPY_EXISTING ~lendar.cre~ ~override~
+      LPF bgse_chapter7_wizard INT_VAR level = 7 kit = 0x0800 bonus = 0
+        STR_VAR cre = ~lendar~
+        book = EVAL ~wizard1=SPWI112,SPWI112,SPWI118,SPWI103,SPWI114
+                     wizard2=SPWI217,SPWI217,SPWI211,SPWI212
+                     wizard3=SPWI308,SPWI308,%lance%,SPWI302 wizard4=SPWI406,%fourth%~ END
+      WRITE_SHORT 0x24 43
+      WRITE_SHORT 0x26 43
+      WRITE_BYTE 0x52 13
+    OUTER_SET bgse_designed += 1
+  END
+
+  ACTION_IF FILE_EXISTS_IN_GAME ~ogrema02.cre~ BEGIN
+    OUTER_SET bgse_ogm2_bark = RESOLVE_STR_REF (~Seal the tunnel to Gullykin — leave no witnesses!~)
+    COPY_EXISTING ~ogrema02.cre~ ~override~
+      READ_ASCII 0x248 ogm_override (8) NULL
+      WRITE_ASCII 0x248 ~BGSEOGM2~ #8
+      // Keep the Ogre Mage class, dialogue, group signals and default AI.
+      WRITE_BYTE 0x234 8
+      WRITE_BYTE 0x235 8
+      WRITE_SHORT 0x24 64
+      WRITE_SHORT 0x26 64
+      WRITE_BYTE 0x52 11
+      WRITE_BYTE 0x53 2
+      WRITE_BYTE 0x23a 17
+      LPF bgse_rebuild_book STR_VAR cre = ~ogrema02~
+        book = ~wizard1=SPWI112,SPWI112,SPWI118,SPWI114 wizard2=SPWI212,SPWI224,SPWI211
+                wizard3=SPWI312,SPWI308,SPWI317 wizard4=SPWI408,SPWI401~ END
+    ACTION_IF FILE_EXISTS_IN_GAME ~%ogm_override%.bcs~ BEGIN
+      COPY_EXISTING ~%ogm_override%.bcs~ ~override/bgseogm2.bcs~
+      EXTEND_TOP ~bgseogm2.bcs~ ~bgse/scripts/bgseogm2.baf~ EVALUATE_BUFFER
+    END ELSE BEGIN
+      COMPILE EVALUATE_BUFFER ~bgse/scripts/bgseogm2.baf~
+    END
+    OUTER_SET bgse_designed += 1
+  END
 END
