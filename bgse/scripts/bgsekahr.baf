@@ -4,12 +4,11 @@ IF
   Allegiance(Myself,ENEMY)
   Global("BGSE_KahrkCont","LOCALS",0)
   DifficultyGT(NORMAL)
-  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true and ((BGSE_RollSpellbook and BGSE_RollSpellbook(EEex_GameObject_Get(EEex_LuaTrigger_Object.m_id))) or true)")
 THEN
   RESPONSE #100
     SetGlobal("BGSE_KahrkCont","LOCALS",1)
     SetGlobal("BGSE_KahrkPlan","LOCALS",1)
-    EEex_LuaAction("if BGSE_RollSpellbook then BGSE_RollSpellbook(EEex_GameObject_Get(EEex_LuaAction_Object.m_id)) end")
     ReallyForceSpellRES("SPWI408",Myself)
     %bgse_screen_action%
 END
@@ -18,12 +17,11 @@ IF
   Allegiance(Myself,ENEMY)
   Global("BGSE_KahrkCont","LOCALS",0)
   !DifficultyGT(NORMAL)
-  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true")
+  EEex_LuaTrigger("return BGSE and BGSE.gate:on()==true and ((BGSE_RollSpellbook and BGSE_RollSpellbook(EEex_GameObject_Get(EEex_LuaTrigger_Object.m_id))) or true)")
 THEN
   RESPONSE #100
     SetGlobal("BGSE_KahrkCont","LOCALS",1)
     SetGlobal("BGSE_KahrkPlan","LOCALS",1)
-    EEex_LuaAction("if BGSE_RollSpellbook then BGSE_RollSpellbook(EEex_GameObject_Get(EEex_LuaAction_Object.m_id)) end")
     ReallyForceSpellRES("SPWI408",Myself)
 END
 
