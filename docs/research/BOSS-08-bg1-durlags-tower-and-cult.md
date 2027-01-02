@@ -1,4 +1,4 @@
-# BOSS-08 — BG1 Durlag's Tower & Ulgoth's Beard Cult (`#50–#55B` Finalized; `#55C–#56` Pending)
+# BOSS-08 — BG1 Durlag's Tower & Ulgoth's Beard Cult (`#50–#56`)
 
 **Design notes logged with Christopher, 2027-01-02.**
 
@@ -8,7 +8,7 @@ See [ENCOUNTERS](../ENCOUNTERS.md), [FIGHTS-01](FIGHTS-01-bg1-fight-list.md), [B
 
 ---
 
-## Finalized Durlag's Tower & Cult Ambush Designs (`#50–#55B`)
+## Finalized Durlag's Tower & Cult Designs (`#50–#56`)
 
 ### #50 `BG0511` — The Four Warders (`LOVEM`, `PRIDEM`, `AVARICEM`, `FEARM`)
 - **Mandatory 4-Warder simultaneous fight:** Fix SCS's `IgnoreBlock(EnhancedEdition)` convergence gap so all four Warders share pack awareness across the entire Winepress Rotunda from second 1 (`LoveFight = 1`) and never idle out of LOS behind the central pillar. Add spectral *Web / Entangle / Grease* immunity alongside their existing *Cloudkill* and *Hold/Stun* immunities so half the pack cannot be parked off-screen.
@@ -52,9 +52,26 @@ See [ENCOUNTERS](../ENCOUNTERS.md), [FIGHTS-01](FIGHTS-01-bg1-fight-list.md), [B
 
 ---
 
-## Pending Final Discussion (`#55C–#56`)
-- **`#55C BG1003`** — Cult House Upper Floor (`CULT2`, `CULTT1`, `2× CULTT3`, `2× CULTT2`, `1× CULTT4`) — *under discussion next*.
-- **`#56 BG1002`** — Ritual Basement: *Aec'Letec* (`TANAR`) & *Tracea Carol* (`TRACEA`) + `6×` Ritual Cultists (`CULTD1..6`) — *under discussion after `#55C`*.
+### #55C `BG1003` — Cult House Upper Floor (`CULT2`, `CULTT1`, `2× CULTT3`, `2× CULTT2`, `1× CULTT4`)
+- **Door lock & cross-area stair pursuit:** Lock `Door1000` (exit to street) once combat starts so players cannot hop outside to heal. **Leave `Door1002` (stairs down to `BG1002` at `(460, 412)` right in front of *Tracea Carol* `(510, 453)`) unlocked**, and script all surviving upstairs cultists to pursue down the stairs (`MoveBetweenAreas("BG1002", [460.412], SE)` after `~2–3s`) if the party flees downstairs — triggering a simultaneous two-floor disaster (verify cross-area pursuit explicitly in the Lab).
+- **Fix `CULT2` (*Cult Wizard*) level bloat (`Level 15 -> Level 10`):** BioWare's stray `Level 15` (`1.875M` wizard XP — higher than Sarevok and 4 levels above cult leader *Tracea Carol*) caused SCS to generate *Finger of Death*, *PfMW*, *Death Spell*, and `2×` *Breach*. Drop `CULT2` to **Level `10`** (`~45 HP`), strip *Wand of Paralyzation* (`WAND04`), *Finger of Death*, *PfMW*, and *Death Spell*, and center his kit on ***Teleport Field*** (`SPWI421`, scrambling doorway bottlenecks in the cramped attic), ***Dispelling Screen*** (`SPWI510`, *Hard/Insane*), *Stoneskin*, *Remove Magic*, *Greater Malison*, plus Per-Run Partial Spellbook Randomizer slots.
+- **Turn `CULTT1` (*Cult Enforcer*, Fighter/Mage `9/9`) into an active melee spellblade:** Strip fake `MAGE06` Cheat-Haste ring and `WAND06` Frost wand, restore his missing Fighter APR (`2` base APR with `2` pips Long Sword + `2` pips Single-Weapon Style `19–20` crits on `SW1H05` *Long Sword +2*; `3` APR under real cast *Haste*), and give him a compact spellblade book (*Mirror Image, Blur, Stoneskin, Haste, Vampiric Touch*) with BGSE hybrid melee engagement so he charges into the scrambled party alongside **both stealth *Cult Assassins* (`CULTT3` + `cultt3a`)**, `2` Plate Guards, and `1` Biting-Arrow Archer.
+
+### #56 `BG1002` — Ritual Basement: *Aec'Letec* (`TANAR`) & *Tracea Carol* (`TRACEA`) + `6×` Ritual Cultists (`CULTD1..6`)
+- **EET script & `MINHP1` death-conversion fixes:**
+  - Fix EET's `TANARI` vs. `TANARI_` script mismatch (which left `TANAR.CRE` running 1999 vanilla `TANARI_.BCS`).
+  - Gate BGSE's hook on `HPGT(Myself, 1)` below the `HPLT(Myself, 2)` `MINHP1 -> tanar2` death/XP conversion blocks so his `16,000-XP` final death explosion can never softlock at `1 HP`.
+  - Keep cellar stairs `Door1003` **locked until Aec'Letec himself is permanently dead** (instead of vanilla's premature unlock as soon as `CULTD1..6` die), while allowing any pursuing upstairs `BG1003` survivors in.
+- ***Aec'Letec* (`TANAR`, Nabassu — `106 -> 120 HP`, effective `AC -9`, `THAC0 3`, `4` APR, `50% MR`):**
+  - Modest HP bump to **`120 HP`** only (since he resurrects to full HP in every living soul-vessel cultist and self-heals via *Vampiric Touch*).
+  - Replace vanilla's every-round uninterruptible `SPIN997` (*Vampiric Touch*, `6d6` no-save drain + self-heal) + `BGIN996` (*Death Gaze*, `30s` dispellable paralysis -> *Ghast* death) spam and once-only `Silence` / `Paralyze` globals with **paced cooldowns** (`~2–3` rounds on *Vampiric Touch* and *Death Gaze*; `~4–5` rounds on *Silence* and *Paralyze*).
+  - Keep *Teleport Without Error* (`SPIN159`) **conservative** (long cooldown `~24–30s`, used when body-blocked by summons or kited out of melee reach rather than constant backline blinking).
+- ***Tracea Carol* (`TRACEA`, Cult High Magess — promoted to Level `12`, above `CULT2`):**
+  - Prepared but fair Level-12 prebuffs (*Stoneskin*, *Mirror Image*, *Minor Globe of Invulnerability*, and *Hard/Insane* ***Dispelling Screen*** `SPWI510` — **no *PfMW*** so physical pressure stays viable).
+  - Core tactical synergy: `2×` ***Remove Magic*** (capable of stripping the `60-second` dispellable *Potion of Mirrored Eyes* `POTN38` mid-fight, making *Death Gaze* and `30s` emergency *Dispel Magic* rescues genuinely matter), *Chaos / Greater Malison*, plus Per-Run Partial Spellbook Randomizer slots.
+- **Staggered Ritual Timer on the `6` Soul-Vessel Cultists (`CULTD1..6`, `50 HP`, `AC -3`, `THAC0 12`, `1` APR):**
+  - Strip their `12` dead uncastable Priest/Wizard spells and keep their modest `1-APR` unenchanted *Long Sword* (`1d8+3`) profile so their melee damage stays light.
+  - All `6` begin anchored chanting around the pentagram; **every `2` rounds (`12s`), `1` cultist breaks off the ritual circle to join combat** (or immediately if directly attacked), creating a steady escalating clock until the vessels are cleared.
 
 ---
 
